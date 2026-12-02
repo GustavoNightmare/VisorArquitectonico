@@ -1,0 +1,658 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+import type { Proyecto } from '../api';
+import { direccionSol, elevacionGrados, luzSegunAltura } from './sol';
+
+export type Fase = 'cargando' | 'listo' | 'completo' | 'error';
+
+export interface EstadoCapa {
+  clave: string;
+  etiqueta: string;
+  estado: 'pendiente' | 'cargando' | 'ok' | 'error';
+  visible: boolean;
+}
+
+/** Estado que el motor comparte con React. Solo cambia en eventos puntuales, no en cada fotograma. */
+export interface Snapshot {
+  fase: Fase;
+  rotulo: string;
+  titulo: string;
+  detalle: string;
+  progreso: number | null;
+  error: string | null;
+  vista: string;
+  vistas: string[];
+  capas: EstadoCapa[];
+  sombras: boolean;
+  hora: number;
+  triangulos: number | null;
+}
+
+export interface OpcionesMotor {
+  escenario: HTMLElement;
+  proyecto: Proyecto;
+  alCambiar: (estado: Snapshot) => void;
+  ejes: () => (SVGGElement | null)[];
+}
+
+type Encuadre = { position: THREE.Vector3; target: THREE.Vector3 };
+
+declare global {
+  interface Window {
+    __park?: Record<string, unknown> & { render: { active: boolean; frames: number; triangles: number | null } };
+    __parkDebug?: Record<string, unknown>;
+  }
+}
+
+const Y = new THREE.Vector3(0, 1, 0);
+const SOL_MEDIODIA = new THREE.Color('#fff2dc');
+const SOL_BAJO = new THREE.Color('#ff9550');
+const CIELO_MEDIODIA = new THREE.Color('#c9d9e4');
+const CIELO_BAJO = new THREE.Color('#e6bf9c');
+// Objetos muy numerosos o planos: no proyectan sombra (rendimiento y acné de sombra).
+const DENSOS = /vegetacion_baja|weblote_personas|rio_rocas/;
+const SIN_SOMBRA = /terreno|rio_agua|enredadera|calzada|anden|demarcaci/;
+const DIRECCION_DEFECTO = new THREE.Vector3(1, 0.9, 1.25).normalize();
+
+export function snapshotInicial(p: Proyecto): Snapshot {
+  return {
+    fase: 'cargando',
+    rotulo: 'Cargando modelo',
+    titulo: 'Cargando el proyecto',
+    detalle: 'Preparando el visor 3D…',
+    progreso: null,
+    error: null,
+    vista: p.vistas[0]?.clave ?? 'orbita',
+    vistas: p.vistas.filter(v => v.tipo !== 'camara_gltf').map(v => v.clave),
+    capas: p.capas.filter(c => !c.base).map(c => ({ clave: c.clave, etiqueta: c.etiqueta, estado: 'pendiente', visible: true })),
+    sombras: true,
+    hora: p.hora_inicial,
+    triangulos: null,
+  };
+}
+
+export class MotorParque {
+  readonly canvas = document.createElement('canvas');
+  private readonly camera = new THREE.PerspectiveCamera(43, 1, 0.1, 1000);
+  private readonly scene = new THREE.Scene();
+  private readonly sun = new THREE.DirectionalLight(0xfff2dc, 2.4);
+  private readonly fill = new THREE.HemisphereLight(0xeaf1ff, 0xb3a588, 0.9);
+  private renderer?: THREE.WebGLRenderer;
+  private controls?: OrbitControls;
+  private extent = new THREE.Vector3();
+  private radius = 0;
+  private readonly direcciones = new Map<string, { dir: THREE.Vector3; cenital: boolean }>();
+  private readonly encuadres = new Map<string, Encuadre>();
+  private readonly objetosCapa = new Map<string, THREE.Object3D>();
+  private dirty = false;
+  private frameId = 0;
+  private ancho = 0;
+  private alto = 0;
+  private readonly sunDir = new THREE.Vector3();
+  private sunTimer = 0;
+  private fitTimer = 0;
+  private lastShadow = 0;
+  private bumpTile?: HTMLCanvasElement;
+  private readonly relieves = new Map<number, THREE.Texture>();
+  private destruido = false;
+  private readonly limpiezas: (() => void)[] = [];
+  private estado: Snapshot;
+  private readonly debug: NonNullable<Window['__park']>;
+  private readonly captura = new URLSearchParams(location.search).has('captura');
+  private readonly t = {
+    local: new THREE.Vector3(),
+    sph: new THREE.Spherical(),
+    right: new THREE.Vector3(),
+    forward: new THREE.Vector3(),
+    shift: new THREE.Vector3(),
+    inv: new THREE.Quaternion(),
+    proj: new THREE.Vector3(),
+  };
+
+  constructor(private readonly o: OpcionesMotor) {
+    this.estado = snapshotInicial(o.proyecto);
+    this.debug = {
+      ready: false, error: null, status: 'loading', cameraMode: this.estado.vista,
+      render: { active: false, frames: 0, triangles: null }, layers: {}, complete: undefined,
+      sun: null, environment: null, shadowReady: false, image: null,
+    };
+    window.__park = this.debug;
+    this.scene.background = new THREE.Color('#dce4d8');
+    for (const v of o.proyecto.vistas) {
+      if (v.tipo !== 'direccion') continue;
+      const dir = new THREE.Vector3().fromArray(v.datos.direccion as number[]).normalize();
+      this.direcciones.set(v.clave, { dir, cenital: Boolean(v.datos.cenital) });
+    }
+    this.canvas.tabIndex = -1;
+    this.canvas.setAttribute('aria-label', 'Modelo 3D interactivo');
+    this.canvas.setAttribute('aria-describedby', 'interaccion teclado');
+    o.escenario.prepend(this.canvas);
+  }
+
+  get listo() {
+    return this.estado.fase === 'listo' || this.estado.fase === 'completo';
+  }
+
+  // ───────────────────────── estado compartido ─────────────────────────
+
+  private emitir(cambios: Partial<Snapshot>) {
+    if (this.destruido) return;
+    this.estado = { ...this.estado, ...cambios };
+    const d = this.debug;
+    d.ready = this.listo;
+    d.status = this.estado.fase === 'error' ? 'error' : this.listo ? 'ready' : 'loading';
+    d.error = this.estado.error;
+    d.cameraMode = this.estado.vista;
+    this.o.alCambiar(this.estado);
+  }
+
+  private fallar(titulo: string, detalle: string, error: unknown) {
+    this.detenerRender();
+    if (this.controls) this.controls.enabled = false;
+    this.emitir({ fase: 'error', rotulo: 'Visor no disponible', titulo, detalle, progreso: null, error: String((error as Error)?.message || error) });
+    console.error('[Visor 3D]', error);
+  }
+
+  private escuchar<K extends keyof HTMLElementEventMap>(el: HTMLElement | Document | Window, tipo: K | string, fn: (e: never) => void) {
+    el.addEventListener(tipo, fn as EventListener);
+    this.limpiezas.push(() => el.removeEventListener(tipo, fn as EventListener));
+  }
+
+  // ───────────────────────── arranque y cierre ─────────────────────────
+
+  async iniciar() {
+    try {
+      this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, alpha: false });
+    } catch (error) {
+      this.fallar('No se pudo abrir el visor 3D', 'Comprueba que el navegador tenga WebGL y la aceleración gráfica activados.', error);
+      return;
+    }
+    const r = this.renderer;
+    r.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    r.outputColorSpace = THREE.SRGBColorSpace;
+    r.toneMapping = THREE.AgXToneMapping;
+    r.toneMappingExposure = 1;
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = THREE.PCFShadowMap;
+
+    this.escuchar(this.canvas, 'webglcontextlost', (e: Event) => {
+      e.preventDefault();
+      this.fallar('Se interrumpió el visor', 'El navegador perdió el acceso a WebGL. Recarga la página.', new Error('Contexto WebGL perdido'));
+    });
+
+    const c = new OrbitControls(this.camera, this.canvas);
+    this.controls = c;
+    c.enabled = false;
+    c.enableDamping = false;
+    c.mouseButtons.LEFT = THREE.MOUSE.PAN;
+    c.touches.ONE = THREE.TOUCH.PAN;
+    c.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+    c.addEventListener('start', () => { this.dirty = true; });
+    c.addEventListener('change', () => { this.registrarCamara(); this.pedirRender(); this.programarAjusteSombra(); });
+
+    this.sun.castShadow = true;
+    this.sun.shadow.autoUpdate = false;
+    this.sun.shadow.mapSize.setScalar(matchMedia('(pointer: coarse)').matches ? 1024 : 2048);
+    Object.assign(this.sun.shadow.camera, { left: -255, right: 255, top: 245, bottom: -245, near: 10, far: 620 });
+    this.sun.shadow.camera.updateProjectionMatrix();
+    this.sun.shadow.bias = -0.0002;
+    this.scene.add(this.fill, this.sun, this.sun.target);
+    if (this.captura) window.__parkDebug = { THREE, scene: this.scene, renderer: r, sun: this.sun, camera: this.camera, motor: this };
+    this.aplicarSol(this.estado.hora, true);
+
+    const { proyecto } = this.o;
+    const cielo = proyecto.cielo_url
+      ? new HDRLoader().loadAsync(proyecto.cielo_url).then(texture => {
+          if (this.destruido) return texture.dispose();
+          texture.mapping = THREE.EquirectangularReflectionMapping;
+          this.scene.environment = texture;
+          this.debug.environment = 'hdr';
+          this.aplicarSol(this.estado.hora, true);
+        }).catch(error => {
+          this.debug.environment = 'fallback';
+          console.warn('Cielo HDR no disponible; se usa iluminación de respaldo.', error);
+        })
+      : Promise.resolve();
+
+    this.redimensionar();
+    const ro = new ResizeObserver(() => this.redimensionar());
+    ro.observe(this.o.escenario);
+    this.limpiezas.push(() => ro.disconnect());
+    this.escuchar(document, 'visibilitychange', () => (document.hidden ? this.detenerRender() : this.pedirRender()));
+    this.escuchar(this.canvas, 'pointerdown', (e: PointerEvent) => {
+      if (this.listo && e.pointerType === 'mouse') this.canvas.focus({ preventScroll: true });
+    });
+    this.escuchar(this.canvas, 'keydown', (e: KeyboardEvent) => this.teclado(e));
+
+    const base = proyecto.capas.find(capa => capa.base) ?? proyecto.capas[0];
+    if (!base) {
+      this.fallar('El proyecto no tiene modelos', 'Agrega al menos un archivo GLB al proyecto.', new Error('Sin capas'));
+      return;
+    }
+    this.emitir({ detalle: 'Descargando el modelo con texturas…', progreso: 0 });
+    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+    try {
+      let ultimo = -1;
+      const gltf = await loader.loadAsync(base.url, ev => {
+        if (this.destruido || this.estado.fase === 'error' || !ev.lengthComputable || !ev.total) return;
+        const p = Math.min(100, Math.floor((100 * ev.loaded) / ev.total));
+        if (p === ultimo) return;
+        ultimo = p;
+        this.emitir({ progreso: p, detalle: p === 100 ? 'Preparando el modelo 3D…' : `Descargando el modelo… ${p} %` });
+      });
+      if (this.destruido || this.estado.fase === 'error') return;
+      const bounds = new THREE.Box3().setFromObject(gltf.scene);
+      if (bounds.isEmpty()) throw new Error('El modelo no tiene geometría visible');
+      bounds.getSize(this.extent).multiplyScalar(0.5);
+      this.radius = this.extent.length();
+      if (!Number.isFinite(this.radius) || this.radius <= 0) throw new Error('Los límites del modelo no son válidos');
+
+      const pivot = new THREE.Group();
+      pivot.position.copy(bounds.getCenter(new THREE.Vector3())).negate();
+      pivot.add(gltf.scene);
+      this.scene.add(pivot);
+      this.prepararAcabados(gltf.scene);
+      pivot.updateMatrixWorld(true);
+
+      // Vistas que dependen del modelo: posiciones fijas y cámaras exportadas desde Blender.
+      for (const v of proyecto.vistas) {
+        if (v.tipo === 'fija') {
+          this.encuadres.set(v.clave, {
+            position: new THREE.Vector3().fromArray(v.datos.posicion as number[]).add(pivot.position),
+            target: new THREE.Vector3().fromArray(v.datos.objetivo as number[]).add(pivot.position),
+          });
+        } else if (v.tipo === 'camara_gltf') {
+          const cam = gltf.cameras.find(x => x.name === v.datos.camara);
+          if (!cam) continue;
+          const objetivo = (cam.userData.target_web ?? cam.parent?.userData.target_web) as number[] | undefined;
+          const position = cam.getWorldPosition(new THREE.Vector3());
+          // Sin objetivo exportado: se mira hacia donde apunta la cámara de Blender.
+          const target = objetivo?.length === 3
+            ? new THREE.Vector3().fromArray(objetivo).add(pivot.position)
+            : position.clone().addScaledVector(cam.getWorldDirection(new THREE.Vector3()), Math.max(this.radius * 0.3, 5));
+          this.encuadres.set(v.clave, { position, target });
+        }
+      }
+      const vistas = proyecto.vistas.map(v => v.clave).filter(k => this.direcciones.has(k) || this.encuadres.has(k));
+      this.debug.bounds = { size: this.extent.clone().multiplyScalar(2).toArray(), radius: this.radius };
+      this.estado = { ...this.estado, vistas };
+      this.setVista(vistas[0] ?? 'orbita');
+      await cielo;
+      if (this.destruido) return;
+      this.controls.enabled = true;
+      this.canvas.tabIndex = 0;
+      this.emitir({ fase: 'listo', rotulo: 'Modelo listo', progreso: null });
+      this.dibujar();
+      void this.cargarCapas(loader, pivot);
+    } catch (error) {
+      if (!this.destruido && this.estado.fase !== 'error') {
+        this.fallar('No se pudo cargar el proyecto', 'El modelo base no se pudo descargar o está dañado.', error);
+      }
+    }
+  }
+
+  /** Capas adicionales: se cargan después de mostrar la base, una por una. */
+  private async cargarCapas(loader: GLTFLoader, pivot: THREE.Group) {
+    const capas = this.o.proyecto.capas.filter(c => !c.base);
+    const layers: Record<string, string> = {};
+    this.debug.layers = layers;
+    for (const [i, capa] of capas.entries()) {
+      if (this.destruido || this.estado.fase === 'error') return;
+      layers[capa.clave] = 'loading';
+      this.actualizarCapa(capa.clave, { estado: 'cargando' }, `Agregando ${capa.etiqueta.toLowerCase()} · ${i + 1}/${capas.length}`);
+      try {
+        const gltf = await loader.loadAsync(capa.url);
+        if (this.destruido) return;
+        gltf.scene.name = `capa-${capa.clave}`;
+        pivot.add(gltf.scene);
+        this.prepararAcabados(gltf.scene);
+        this.objetosCapa.set(capa.clave, gltf.scene);
+        layers[capa.clave] = 'ok';
+        this.actualizarCapa(capa.clave, { estado: 'ok' });
+        this.pedirRender();
+      } catch (error) {
+        layers[capa.clave] = 'error';
+        this.actualizarCapa(capa.clave, { estado: 'error' });
+        console.warn(`No se pudo cargar la capa ${capa.clave}`, error);
+      }
+    }
+    const fallidas = Object.values(layers).filter(v => v === 'error').length;
+    this.debug.complete = fallidas === 0;
+    this.emitir({ fase: 'completo', rotulo: fallidas ? `Proyecto cargado · ${fallidas} capa(s) sin cargar` : 'Proyecto completo' });
+  }
+
+  private actualizarCapa(clave: string, cambios: Partial<EstadoCapa>, rotulo?: string) {
+    const capas = this.estado.capas.map(c => (c.clave === clave ? { ...c, ...cambios } : c));
+    this.emitir(rotulo ? { capas, rotulo } : { capas });
+  }
+
+  destruir() {
+    this.destruido = true;
+    this.detenerRender();
+    clearTimeout(this.sunTimer);
+    clearTimeout(this.fitTimer);
+    this.limpiezas.splice(0).forEach(fn => fn());
+    this.controls?.dispose();
+    this.scene.traverse(obj => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.geometry?.dispose();
+      for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        for (const value of Object.values(mat)) if (value instanceof THREE.Texture) value.dispose();
+        mat.dispose();
+      }
+    });
+    this.scene.environment?.dispose();
+    this.relieves.forEach(t => t.dispose());
+    this.renderer?.dispose();
+    this.renderer?.forceContextLoss();
+    this.canvas.remove();
+    if (window.__park === this.debug) delete window.__park;
+    if (window.__parkDebug?.motor === this) delete window.__parkDebug;
+  }
+
+  // ───────────────────────── render bajo demanda ─────────────────────────
+
+  private dibujar() {
+    if (!this.renderer) return;
+    this.renderer.render(this.scene, this.camera);
+    this.debug.shadowReady = Boolean(this.sun.castShadow && this.sun.shadow.map);
+    if (this.captura) this.debug.image = this.canvas.toDataURL('image/jpeg', 0.9);
+    this.debug.render.frames += 1;
+    const triangulos = this.renderer.info.render.triangles;
+    if (this.debug.render.triangles !== triangulos) {
+      this.debug.render.triangles = triangulos;
+      this.emitir({ triangulos });
+    }
+  }
+
+  private tick = () => {
+    this.frameId = 0;
+    if (!this.listo || this.destruido) return;
+    try {
+      this.dibujar();
+      this.debug.render.active = false;
+    } catch (error) {
+      this.fallar('Se interrumpió el visor', 'Recarga la página para volver a abrir el modelo.', error);
+    }
+  };
+
+  private pedirRender() {
+    if (!this.listo || this.frameId || this.destruido) return;
+    this.debug.render.active = true;
+    if (document.hidden) this.tick();
+    else this.frameId = requestAnimationFrame(this.tick);
+  }
+
+  private detenerRender() {
+    cancelAnimationFrame(this.frameId);
+    this.frameId = 0;
+    this.debug.render.active = false;
+  }
+
+  private redimensionar() {
+    const w = this.o.escenario.clientWidth;
+    const h = this.o.escenario.clientHeight;
+    if (!w || !h || (w === this.ancho && h === this.alto) || !this.renderer) return;
+    this.ancho = w;
+    this.alto = h;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h, false);
+    if (this.radius && !this.dirty) this.setVista(this.estado.vista);
+    this.pedirRender();
+  }
+
+  // ───────────────────────── cámara ─────────────────────────
+
+  private registrarCamara() {
+    const c = this.controls!;
+    this.debug.camera = { position: this.camera.position.toArray(), target: c.target.toArray() };
+    const ejes = this.o.ejes();
+    this.t.inv.copy(this.camera.quaternion).invert();
+    ejes.forEach((el, i) => {
+      if (!el) return;
+      const p = this.t.proj.set(0, 0, 0).setComponent(i, 1).applyQuaternion(this.t.inv);
+      const x = 36 + p.x * 23;
+      const y = 36 - p.y * 23;
+      const [line, circle, label] = Array.from(el.children);
+      line.setAttribute('x2', String(x)); line.setAttribute('y2', String(y));
+      circle.setAttribute('cx', String(x)); circle.setAttribute('cy', String(y));
+      label.setAttribute('x', String(x)); label.setAttribute('y', String(y));
+      el.setAttribute('opacity', p.z < -0.2 ? '.62' : '1');
+    });
+  }
+
+  /** Distancia para que las 8 esquinas del modelo quepan en pantalla. */
+  private distanciaEncuadre(direccion: THREE.Vector3) {
+    const right = new THREE.Vector3().crossVectors(Y, direccion).normalize();
+    const up = new THREE.Vector3().crossVectors(direccion, right).normalize();
+    const tanY = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+    const tanX = tanY * this.camera.aspect;
+    const punto = new THREE.Vector3();
+    let distancia = this.radius * 0.2;
+    for (const x of [-this.extent.x, this.extent.x])
+      for (const y of [-this.extent.y, this.extent.y])
+        for (const z of [-this.extent.z, this.extent.z]) {
+          punto.set(x, y, z);
+          const proyectada = Math.max(Math.abs(punto.dot(right)) / tanX, Math.abs(punto.dot(up)) / tanY);
+          distancia = Math.max(distancia, punto.dot(direccion) + proyectada * 1.17);
+        }
+    return distancia;
+  }
+
+  setVista(clave: string) {
+    const c = this.controls;
+    if (!c || !this.radius) return;
+    const cerca = this.encuadres.get(clave);
+    const dir = this.direcciones.get(clave) ?? { dir: DIRECCION_DEFECTO, cenital: false };
+    const cenital = !cerca && dir.cenital;
+    const distancia = cerca ? cerca.position.distanceTo(cerca.target) : this.distanciaEncuadre(dir.dir);
+    this.dirty = false;
+    const polarCenital = dir.dir.angleTo(Y);
+    c.minPolarAngle = cenital ? polarCenital : 0.001;
+    c.maxPolarAngle = cenital ? polarCenital : Math.PI / 2 - 0.025;
+    c.minDistance = cerca ? 4 : this.radius * 0.075;
+    c.maxDistance = Math.max(distancia * 3, this.radius * 8);
+    this.camera.near = this.radius * 0.001;
+    this.camera.far = c.maxDistance + this.radius * 5;
+    this.camera.updateProjectionMatrix();
+    if (cerca) {
+      c.target.copy(cerca.target);
+      this.camera.position.copy(cerca.position);
+    } else {
+      c.target.set(0, 0, 0);
+      this.camera.position.copy(dir.dir).multiplyScalar(distancia);
+    }
+    c.update();
+    this.registrarCamara();
+    this.emitir({ vista: clave });
+    this.pedirRender();
+  }
+
+  zoom(factor: number) {
+    const c = this.controls;
+    if (!c || !this.listo) return;
+    this.dirty = true;
+    const local = this.t.local.copy(this.camera.position).sub(c.target);
+    const distancia = THREE.MathUtils.clamp(local.length() * factor, c.minDistance, c.maxDistance);
+    this.camera.position.copy(c.target).add(local.setLength(distancia));
+    c.update();
+  }
+
+  private moverCentro(x: number, z: number) {
+    const c = this.controls!;
+    this.dirty = true;
+    const { right, forward, shift } = this.t;
+    right.setFromMatrixColumn(this.camera.matrixWorld, 0).setY(0).normalize();
+    forward.crossVectors(Y, right);
+    const paso = THREE.MathUtils.clamp(this.camera.position.distanceTo(c.target) * 0.055, 0.4, 35);
+    shift.copy(right).multiplyScalar(x * paso).addScaledVector(forward, z * paso);
+    c.target.add(shift);
+    this.camera.position.add(shift);
+    c.update();
+  }
+
+  /** Giro desde la esfera flotante. Si estaba en vista cenital, se libera la inclinación. */
+  orbitar(azimut: number, polar: number) {
+    const c = this.controls;
+    if (!c || !this.listo) return;
+    if (c.minPolarAngle === c.maxPolarAngle) {
+      c.minPolarAngle = 0.001;
+      c.maxPolarAngle = Math.PI / 2 - 0.025;
+      const libre = this.estado.vistas.find(k => this.direcciones.has(k) && !this.direcciones.get(k)!.cenital);
+      if (libre) this.emitir({ vista: libre });
+    }
+    this.girar(azimut, polar);
+  }
+
+  private girar(azimut: number, polar: number) {
+    const c = this.controls!;
+    if (!azimut && c.minPolarAngle === c.maxPolarAngle) return;
+    this.dirty = true;
+    const { local, sph } = this.t;
+    sph.setFromVector3(local.copy(this.camera.position).sub(c.target));
+    sph.theta += azimut;
+    sph.phi = THREE.MathUtils.clamp(sph.phi + polar, c.minPolarAngle, c.maxPolarAngle);
+    this.camera.position.copy(c.target).add(local.setFromSpherical(sph));
+    c.update();
+  }
+
+  private teclado(e: KeyboardEvent) {
+    if (!this.listo || e.altKey || e.ctrlKey || e.metaKey) return;
+    switch (e.key) {
+      case 'ArrowLeft': e.shiftKey ? this.girar(0.12, 0) : this.moverCentro(-1, 0); break;
+      case 'ArrowRight': e.shiftKey ? this.girar(-0.12, 0) : this.moverCentro(1, 0); break;
+      case 'ArrowUp': e.shiftKey ? this.girar(0, -0.12) : this.moverCentro(0, 1); break;
+      case 'ArrowDown': e.shiftKey ? this.girar(0, 0.12) : this.moverCentro(0, -1); break;
+      case '+': case '=': this.zoom(0.8); break;
+      case '-': this.zoom(1.25); break;
+      case 'Home': this.setVista(this.estado.vistas[0]); break;
+      default: return;
+    }
+    e.preventDefault();
+  }
+
+  // ───────────────────────── sol y sombras ─────────────────────────
+
+  /** Mueve el sol. Durante el arrastre las sombras se recalculan como mucho cada 120 ms. */
+  setHora(hora: number, final = false) {
+    this.aplicarSol(hora, final);
+  }
+
+  private aplicarSol(hora: number, final: boolean) {
+    this.sunDir.fromArray(direccionSol(hora));
+    const altura = this.sunDir.y;
+    const luz = luzSegunAltura(altura, Boolean(this.scene.environment));
+    this.ajustarSombra();
+    this.sun.color.copy(SOL_MEDIODIA).lerp(SOL_BAJO, luz.calidez);
+    this.sun.intensity = luz.sol;
+    this.fill.intensity = luz.relleno;
+    this.scene.environmentIntensity = luz.entorno;
+    (this.scene.background as THREE.Color).copy(CIELO_MEDIODIA).lerp(CIELO_BAJO, luz.calidez);
+    this.debug.sun = { hour: hora, elevation: elevacionGrados(altura) };
+    clearTimeout(this.sunTimer);
+    const refrescar = () => {
+      this.sun.shadow.needsUpdate = true;
+      this.lastShadow = performance.now();
+      this.pedirRender();
+    };
+    if (final || performance.now() - this.lastShadow > 120) refrescar();
+    else this.sunTimer = window.setTimeout(refrescar, 130);
+    if (hora !== this.estado.hora) this.emitir({ hora });
+    this.pedirRender();
+  }
+
+  /** El mapa de sombras cubre solo la zona que se mira: sombras más nítidas al acercarse. */
+  private ajustarSombra() {
+    const c = this.controls;
+    if (!c) return;
+    const mitad = THREE.MathUtils.clamp(this.camera.position.distanceTo(c.target) * 1.1, 45, 255);
+    this.sun.target.position.copy(c.target);
+    this.sun.position.copy(c.target).addScaledVector(this.sunDir, 285);
+    Object.assign(this.sun.shadow.camera, { left: -mitad, right: mitad, top: mitad, bottom: -mitad });
+    this.sun.shadow.camera.updateProjectionMatrix();
+    this.sun.shadow.normalBias = 0.03 + (0.13 * mitad) / 255;
+    this.sun.target.updateMatrixWorld();
+  }
+
+  private programarAjusteSombra() {
+    clearTimeout(this.fitTimer);
+    this.fitTimer = window.setTimeout(() => {
+      this.ajustarSombra();
+      this.sun.shadow.needsUpdate = true;
+      this.pedirRender();
+    }, 160);
+  }
+
+  alternarSombras() {
+    this.sun.castShadow = !this.sun.castShadow;
+    this.sun.shadow.needsUpdate = true;
+    this.emitir({ sombras: this.sun.castShadow });
+    this.pedirRender();
+  }
+
+  alternarCapa(clave: string) {
+    const obj = this.objetosCapa.get(clave);
+    if (!obj) return;
+    obj.visible = !obj.visible;
+    this.sun.shadow.needsUpdate = true;
+    this.actualizarCapa(clave, { visible: obj.visible });
+    this.pedirRender();
+  }
+
+  // ───────────────────────── materiales ─────────────────────────
+
+  /** Textura de ruido para dar relieve a terreno, caucho y madera. */
+  private relieve(repeticion: number) {
+    const existente = this.relieves.get(repeticion);
+    if (existente) return existente;
+    if (!this.bumpTile) {
+      this.bumpTile = document.createElement('canvas');
+      this.bumpTile.width = this.bumpTile.height = 128;
+      const ctx = this.bumpTile.getContext('2d')!;
+      const pixels = ctx.createImageData(128, 128);
+      let semilla = 314159;
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        semilla = (Math.imul(semilla, 1664525) + 1013904223) >>> 0;
+        pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = 72 + (semilla >>> 25);
+        pixels.data[i + 3] = 255;
+      }
+      ctx.putImageData(pixels, 0, 0);
+    }
+    const textura = new THREE.CanvasTexture(this.bumpTile);
+    textura.wrapS = textura.wrapT = THREE.RepeatWrapping;
+    textura.repeat.setScalar(repeticion);
+    this.relieves.set(repeticion, textura);
+    return textura;
+  }
+
+  private prepararAcabados(raiz: THREE.Object3D) {
+    raiz.traverse(obj => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.receiveShadow = true;
+      let padre: THREE.Object3D | null = mesh;
+      let denso = false;
+      while (padre && padre !== raiz && !denso) {
+        denso = DENSOS.test(padre.name.toLowerCase());
+        padre = padre.parent;
+      }
+      mesh.castShadow = !denso && !SIN_SOMBRA.test(mesh.name.toLowerCase());
+      if (!mesh.geometry.hasAttribute('uv')) return;
+      for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        const m = mat as THREE.MeshStandardMaterial;
+        const clave = m.name.toLowerCase();
+        if (!m.isMeshStandardMaterial || m.normalMap || m.bumpMap || !/terreno|caucho|piso_madera_web/.test(clave)) continue;
+        m.bumpMap = this.relieve(clave.includes('terreno') ? 42 : clave.includes('caucho') ? 10 : 2);
+        m.bumpScale = clave.includes('terreno') ? 0.026 : 0.018;
+        m.needsUpdate = true;
+        this.debug.detailMaterials = ((this.debug.detailMaterials as number) || 0) + 1;
+      }
+    });
+    this.sun.shadow.needsUpdate = true;
+  }
+}
