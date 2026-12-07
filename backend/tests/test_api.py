@@ -55,7 +55,8 @@ def test_catalogo_resume_proyectos(entorno):
     r = entorno.get("/api/proyectos")
     assert r.status_code == 200
     assert r.json() == [
-        {"slug": "casa-prueba", "nombre": "Casa de prueba", "descripcion": "Proyecto de prueba", "estado": "listo", "mensaje": "", "capas": 2, "bytes": 88}
+        {"slug": "casa-prueba", "nombre": "Casa de prueba", "descripcion": "Proyecto de prueba", "estado": "listo", "mensaje": "", "capas": 2, "bytes": 88,
+         "texturas_faltantes": 0}
     ]
 
 
