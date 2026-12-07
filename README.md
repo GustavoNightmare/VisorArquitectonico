@@ -41,6 +41,11 @@ cd frontend && npx tsc --noEmit     # tipos
 | `GET /api/proyectos` | Lista: slug, nombre, descripción, nº de capas, peso total |
 | `GET /api/proyectos/{slug}` | Detalle: capas (URL de cada GLB), vistas de cámara, cielo HDR, hora inicial |
 | `GET /api/proyectos/{slug}/archivos/{nombre}` | El GLB/HDR, solo si está registrado en la base de datos (admite descarga parcial) |
+| `POST /api/proyectos/{slug}/texturas` | Agrega texturas que faltaron (imágenes o .zip); dice cuáles quedan resueltas |
+| `PUT /api/proyectos/{slug}/luces` | Guarda las luces del modo noche |
+| `GET /api/maqueta` | ¿Está conectada la ESP32? Estado de noche y brillo por canal |
+| `POST /api/maqueta/estado` | El visor informa noche/brillos (la ESP32 lo recoge) |
+| `GET /api/maqueta/dispositivo` | Lo consulta la ESP32 (cabecera `X-Maqueta-Token`) |
 
 ## Datos
 
@@ -63,6 +68,34 @@ El backend guarda los originales en `datos/subidas/<slug>/` y una cola convierte
 reenlaza texturas por nombre de archivo, exporta una capa GLB por colección principal (máx. 12, con Meshopt e
 instancias de Geometry Nodes), toma como base la de mayor extensión y convierte cada cámara en una vista.
 «Reconvertir» repite la conversión con los originales; «Eliminar» borra todo.
+
+### Conversión rápida y optimizada para la web
+
+- **Cada capa se exporta desde una escena temporal que solo contiene esa capa.** Antes Blender recorría la escena
+  entera en cada capa: con el parque (16 500 objetos) eso eran ~28 min por capa; una capa aislada tarda segundos.
+- **Proxies de vista previa:** si el .blend usa Geometry Nodes con «Is Viewport» (versiones livianas para trabajar),
+  se exporta la geometría real de render. Si el modificador no cambia la malla, se quita y los objetos repetidos
+  comparten malla (instancias en el GLB).
+- **Optimización sin perder detalle** (`backend/conversion/optimizar/optimizar.mjs`, con glTF-Transform):
+  elimina datos repetidos, convierte objetos repetidos en instancias, comprime la geometría con Meshopt
+  (cuantización fina) y pasa las texturas a WebP calidad 90 (solo reduce las mayores de 2048 px; ajustable con
+  `VISOR_TEXTURA_MAX`). No simplifica polígonos. En el parque: capa de 80 MB → 19 MB. Requiere
+  `cd backend/conversion/optimizar && npm install`; sin eso se usa el GLB sin optimizar.
+
+### Texturas que faltan
+
+La conversión informa cuántas texturas encontró y cuáles faltan (con los materiales que las usan). En la página del
+proyecto aparece el aviso con un botón para **subir las texturas después** (sueltas o en .zip). Se guardan en
+`datos/subidas/<slug>/texturas_extra/` y se usan en la siguiente conversión («Reconvertir con las texturas nuevas»).
+
+### Modo noche, luces y maqueta física
+
+- La barra de hora cubre las 24 h. De noche el cielo se oscurece y el sol se apaga.
+- **Editar luces:** clic sobre el modelo para poner un farol; color, intensidad, alcance, posición y canal de la
+  maqueta. Las luces puntuales de Blender se importan solas. Se guardan por proyecto («Guardar luces»).
+- **Maqueta con ESP32:** cada luz puede asignarse a un canal (un pin de la ESP32). Si la maqueta está conectada,
+  el visor le envía el brillo de cada canal según la hora; si no, la página funciona igual.
+  Firmware y conexión eléctrica en [`firmware/README.md`](firmware/README.md).
 
 **Límite actual:** la conversión automática no hornea materiales procedurales (nodos de mezcla, máscaras, etc.) ni
 simplifica la vegetación. Con el parque, la versión automática sale con terreno oscuro, plantas sin color y

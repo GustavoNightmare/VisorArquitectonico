@@ -51,6 +51,9 @@ htmlcov/
 prueba-*.png
 
 # ───────────────────────── Variables de entorno / secretos ─────────────────────────
+# Configuración real de la ESP32 (Wi-Fi y token de la maqueta)
+firmware/**/config.h
+firmware/**/build/
 .env
 .env.*
 !.env.example
