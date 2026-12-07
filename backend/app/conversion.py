@@ -84,6 +84,8 @@ def ejecutar_blender(ajustes: Ajustes) -> Ejecutor:
                         al_progreso("Exportando capa " + linea.split("PROGRESO", 1)[1].strip())
                     elif linea.startswith("VISOR PROXIES"):
                         al_progreso("Preparando geometría de render…")
+                    elif linea.startswith("VISOR HORNEANDO"):
+                        al_progreso("Horneando colores de Blender " + linea.split("HORNEANDO", 1)[1].strip())
                     elif linea.startswith("VISOR TEXTURAS"):
                         al_progreso("Texturas: " + linea.split("TEXTURAS", 1)[1].strip())
             finally:

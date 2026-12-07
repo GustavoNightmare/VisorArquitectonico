@@ -187,6 +187,370 @@ if grupos_parcheados:
         else:
             log("PROXIES", nombre, f"cambia la geometría en render: se aplica en {len(pares)} objetos")
 
+# ─────────────── 2b. Colores procedurales → colores que entiende glTF ───────────────
+# glTF solo guarda un color o una imagen por material. Los materiales hechos con nodos (Color
+# Ramp, Noise, Voronoi, Mix…) se exportaban en blanco o negro. Aquí:
+#   - las superficies grandes y planas (terreno, calles, andenes, senderos, pisos) se hornean con
+#     Cycles a una imagen proyectada desde arriba, igual que se ven en Blender;
+#   - el resto recibe el color promedio que producen sus nodos.
+TIPOS_IMAGEN = {"TEX_IMAGE", "TEX_ENVIRONMENT"}
+TIPOS_ATRIBUTO = {"ATTRIBUTE", "VERTEX_COLOR"}
+
+
+def principled(mat):
+    if not mat or not mat.node_tree:
+        return None
+    salida = next((n for n in mat.node_tree.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None)
+    candidatos = [n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"]
+    if salida and salida.inputs["Surface"].is_linked:
+        n = salida.inputs["Surface"].links[0].from_node
+        if n.type == "BSDF_PRINCIPLED":
+            return n
+    return candidatos[0] if candidatos else None
+
+
+def nodos_aguas_arriba(socket, vistos=None):
+    """Tipos de nodo que alimentan un socket (recorre toda la cadena)."""
+    vistos = vistos if vistos is not None else set()
+    tipos = set()
+    for enlace in socket.links:
+        nodo = enlace.from_node
+        if nodo.name in vistos:
+            continue
+        vistos.add(nodo.name)
+        tipos.add(nodo.type)
+        for entrada in nodo.inputs:
+            if entrada.is_linked:
+                tipos |= nodos_aguas_arriba(entrada, vistos)
+    return tipos
+
+
+def es_procedural(mat) -> bool:
+    """El color base sale de nodos que glTF no puede guardar (no es valor fijo ni imagen directa)."""
+    p = principled(mat)
+    if not p or not p.inputs["Base Color"].is_linked:
+        return False
+    return p.inputs["Base Color"].links[0].from_node.type not in TIPOS_IMAGEN | TIPOS_ATRIBUTO | {"REROUTE"}
+
+
+def usa_transparencia(mat) -> bool:
+    p = principled(mat)
+    if not p:
+        return False
+    alfa = p.inputs.get("Alpha")
+    trans = p.inputs.get("Transmission Weight") or p.inputs.get("Transmission")
+    return bool((alfa and (alfa.is_linked or alfa.default_value < 0.99)) or (trans and (trans.is_linked or trans.default_value > 0.01)))
+
+
+def _valor(socket, prof):
+    return _color(socket, prof)[0]
+
+
+def _color(socket, prof=0):
+    """Color promedio aproximado (lineal) que produce un socket de nodos."""
+    if socket is None:
+        return (0.5, 0.5, 0.5)
+    if not socket.is_linked or prof > 25:
+        v = getattr(socket, "default_value", 0.5)
+        try:
+            if len(v) >= 3:
+                return (float(v[0]), float(v[1]), float(v[2]))
+        except TypeError:
+            pass
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            f = 0.5
+        return (f, f, f)
+    enlace = socket.links[0]
+    nodo, salida = enlace.from_node, enlace.from_socket
+    t = nodo.type
+    p = prof + 1
+    if t == "REROUTE":
+        return _color(nodo.inputs[0], p)
+    if t in ("RGB", "VALUE"):
+        v = salida.default_value
+        try:
+            return (float(v[0]), float(v[1]), float(v[2]))
+        except TypeError:
+            return (float(v),) * 3
+    if t == "VALTORGB":
+        entrada = nodo.inputs[0]
+        if entrada.is_linked:
+            origen = entrada.links[0].from_node.type
+            posiciones = (0.05, 0.15, 0.25, 0.35, 0.45) if origen == "TEX_VORONOI" else (0.35, 0.42, 0.5, 0.58, 0.65)
+        else:
+            posiciones = (float(entrada.default_value),)
+        muestras = [nodo.color_ramp.evaluate(x) for x in posiciones]
+        return tuple(sum(m[i] for m in muestras) / len(muestras) for i in range(3))
+    if t in ("MIX", "MIX_RGB"):
+        if t == "MIX":
+            tipo = nodo.data_type
+            ent = {s.identifier: s for s in nodo.inputs}
+            fac_s = ent.get("Factor_Float") or nodo.inputs[0]
+            if tipo == "RGBA":
+                a_s, b_s = ent.get("A_Color"), ent.get("B_Color")
+            elif tipo == "FLOAT":
+                a_s, b_s = ent.get("A_Float"), ent.get("B_Float")
+            else:
+                return (0.5, 0.5, 0.5)
+            modo = nodo.blend_type if tipo == "RGBA" else "MIX"
+        else:
+            fac_s, a_s, b_s, modo = nodo.inputs[0], nodo.inputs[1], nodo.inputs[2], nodo.blend_type
+        fac = max(0.0, min(1.0, _valor(fac_s, p)))
+        a, b = _color(a_s, p), _color(b_s, p)
+        if modo == "MULTIPLY":
+            b = tuple(a[i] * b[i] for i in range(3))
+        elif modo == "ADD":
+            b = tuple(a[i] + b[i] for i in range(3))
+        elif modo == "SCREEN":
+            b = tuple(1 - (1 - a[i]) * (1 - b[i]) for i in range(3))
+        elif modo == "SUBTRACT":
+            b = tuple(a[i] - b[i] for i in range(3))
+        elif modo in ("DARKEN",):
+            b = tuple(min(a[i], b[i]) for i in range(3))
+        elif modo in ("LIGHTEN",):
+            b = tuple(max(a[i], b[i]) for i in range(3))
+        return tuple(max(0.0, a[i] * (1 - fac) + b[i] * fac) for i in range(3))
+    if t in ("TEX_BRICK", "TEX_CHECKER"):
+        c1, c2 = _color(nodo.inputs.get("Color1"), p), _color(nodo.inputs.get("Color2"), p)
+        if t == "TEX_BRICK" and salida.name == "Color":
+            m = _color(nodo.inputs.get("Mortar"), p)
+            return tuple(0.45 * c1[i] + 0.45 * c2[i] + 0.1 * m[i] for i in range(3))
+        return tuple(0.5 * (c1[i] + c2[i]) for i in range(3))
+    if t == "HUE_SAT":
+        c = _color(nodo.inputs.get("Color"), p)
+        val = nodo.inputs["Value"].default_value if not nodo.inputs["Value"].is_linked else 1.0
+        sat = nodo.inputs["Saturation"].default_value if not nodo.inputs["Saturation"].is_linked else 1.0
+        gris = sum(c) / 3
+        return tuple(max(0.0, (gris + (c[i] - gris) * sat) * val) for i in range(3))
+    if t == "BRIGHTCONTRAST":
+        c = _color(nodo.inputs.get("Color"), p)
+        br = nodo.inputs["Bright"].default_value
+        return tuple(max(0.0, c[i] + br) for i in range(3))
+    if t == "GAMMA":
+        c = _color(nodo.inputs.get("Color"), p)
+        g = nodo.inputs["Gamma"].default_value
+        return tuple(max(0.0, c[i]) ** g for i in range(3))
+    if t == "INVERT":
+        c = _color(nodo.inputs.get("Color"), p)
+        f = _valor(nodo.inputs.get("Fac"), p)
+        return tuple(c[i] * (1 - f) + (1 - c[i]) * f for i in range(3))
+    if t == "CURVE_RGB":
+        c = _color(nodo.inputs.get("Color"), p)
+        try:
+            nodo.mapping.initialize()
+            curvas = nodo.mapping.curves
+            return tuple(max(0.0, nodo.mapping.evaluate(curvas[3], nodo.mapping.evaluate(curvas[i], c[i]))) for i in range(3))
+        except Exception:  # noqa: BLE001
+            return c
+    if t in ("COMBINE_COLOR", "COMBRGB"):
+        return tuple(_valor(nodo.inputs[i], p) for i in range(3))
+    if t == "RGBTOBW":
+        c = _color(nodo.inputs[0], p)
+        v = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        return (v, v, v)
+    if t == "MAP_RANGE" and nodo.data_type == "FLOAT":
+        ent = {s.identifier: s for s in nodo.inputs}
+        v = _valor(ent.get("Value"), p)
+        fmin, fmax = _valor(ent.get("From Min") or ent.get("From_Min"), p), _valor(ent.get("From Max") or ent.get("From_Max"), p)
+        tmin, tmax = _valor(ent.get("To Min") or ent.get("To_Min"), p), _valor(ent.get("To Max") or ent.get("To_Max"), p)
+        f = 0.0 if abs(fmax - fmin) < 1e-9 else (v - fmin) / (fmax - fmin)
+        if nodo.clamp:
+            f = max(0.0, min(1.0, f))
+        r = tmin + (tmax - tmin) * f
+        return (r, r, r)
+    if t == "MATH":
+        a = _valor(nodo.inputs[0], p)
+        b = _valor(nodo.inputs[1], p)
+        op = nodo.operation
+        r = {"ADD": a + b, "SUBTRACT": a - b, "MULTIPLY": a * b, "DIVIDE": a / b if abs(b) > 1e-9 else 0.0,
+             "MINIMUM": min(a, b), "MAXIMUM": max(a, b), "POWER": abs(a) ** b if a or b > 0 else 0.0}.get(op, 0.5)
+        if nodo.use_clamp:
+            r = max(0.0, min(1.0, r))
+        return (r, r, r)
+    if t == "TEX_IMAGE" and nodo.image:
+        return color_imagen(nodo.image)
+    # Noise, Voronoi, Wave, Musgrave, Geometry, Attribute, Layer Weight, Fresnel…: valor medio.
+    return (0.5, 0.5, 0.5)
+
+
+_cache_imagen: dict[str, tuple] = {}
+
+
+def color_imagen(img):
+    if img.name not in _cache_imagen:
+        try:
+            px = img.pixels[:]
+            n = len(px) // 4
+            paso = max(1, n // 20000)
+            muestras = range(0, n, paso)
+            _cache_imagen[img.name] = tuple(sum(px[i * 4 + c] for i in muestras) / len(muestras) for c in range(3))
+        except Exception:  # noqa: BLE001
+            _cache_imagen[img.name] = (0.5, 0.5, 0.5)
+    return _cache_imagen[img.name]
+
+
+def superficies_para_hornear():
+    """Mallas grandes y casi horizontales con color procedural (terreno, calles, andenes, pisos)."""
+    elegidas = []
+    for o in scene.objects:
+        if o.type != "MESH" or not o.data or o.hide_render or not o.visible_get(view_layer=capa_vista):
+            continue
+        if o.data.users > 1 or any(m.type == "NODES" for m in o.modifiers) or len(o.data.uv_layers) >= 8:
+            continue
+        mats = [m for m in o.data.materials if m]
+        if not mats or not any(es_procedural(m) for m in mats) or any(usa_transparencia(m) for m in mats):
+            continue
+        mw = o.matrix_world
+        escala = abs(mw.determinant()) ** (2 / 3)
+        nm = mw.to_3x3().inverted_safe().transposed()
+        total = horizontal = 0.0
+        for poly in o.data.polygons:
+            a = poly.area * escala
+            total += a
+            if (nm @ poly.normal).normalized().z > 0.6:
+                horizontal += a
+        if horizontal >= MIN_AREA_HORNEO and horizontal / max(total, 1e-6) >= 0.6:
+            elegidas.append((horizontal, o))
+    elegidas.sort(key=lambda x: x[0], reverse=True)
+    return [o for _, o in elegidas[:MAX_HORNEOS]]
+
+
+MIN_AREA_HORNEO = float(os.environ.get("VISOR_HORNEO_AREA_MIN", "150"))  # m² de superficie horizontal
+MAX_HORNEOS = int(os.environ.get("VISOR_HORNEO_MAX", "40"))
+TEXEL = float(os.environ.get("VISOR_HORNEO_TEXEL", "0.08"))  # metros por pixel buscados
+LADO_MAX = int(os.environ.get("VISOR_HORNEO_LADO_MAX", "2048"))
+
+
+def hornear(objetos) -> int:
+    if not objetos:
+        return 0
+    try:
+        bpy.ops.object.bake.get_rna_type()
+    except Exception:  # noqa: BLE001
+        return 0
+    tmp = bpy.data.scenes.new("__visor_horneo")
+    tmp.render.engine = "CYCLES"
+    tmp.cycles.device = "CPU"
+    tmp.cycles.samples = 4
+    tmp.cycles.use_denoising = False
+    if hasattr(tmp.cycles, "use_adaptive_sampling"):
+        tmp.cycles.use_adaptive_sampling = False
+    tmp.render.bake.use_pass_direct = False
+    tmp.render.bake.use_pass_indirect = False
+    tmp.render.bake.use_pass_color = True
+    tmp.render.bake.margin = 6
+    vista = tmp.view_layers[0]
+    hechos = 0
+    try:
+        for i, o in enumerate(objetos):
+            log("HORNEANDO", f"{i + 1}/{len(objetos)}", o.name)
+            malla = o.data
+            mw = o.matrix_world
+            puntos = [mw @ v.co for v in malla.vertices]
+            if not puntos:
+                continue
+            x0, x1 = min(p.x for p in puntos), max(p.x for p in puntos)
+            y0, y1 = min(p.y for p in puntos), max(p.y for p in puntos)
+            ancho, alto = max(x1 - x0, 1e-3), max(y1 - y0, 1e-3)
+            escala_px = min(1.0 / TEXEL, LADO_MAX / max(ancho, alto))
+            w = max(64, min(LADO_MAX, round(ancho * escala_px)))
+            h = max(64, min(LADO_MAX, round(alto * escala_px)))
+            uv = malla.uv_layers.new(name="visor_horneado")
+            if uv is None:
+                continue
+            datos_uv = uv.data
+            for lazo in malla.loops:
+                p = puntos[lazo.vertex_index]
+                datos_uv[lazo.index].uv = ((p.x - x0) / ancho, (p.y - y0) / alto)
+            activa_antes = malla.uv_layers.active_index
+            malla.uv_layers.active = uv
+            img = bpy.data.images.new(f"horneado_{o.name}"[:60], w, h, alpha=False)
+            originales = [s.material for s in o.material_slots]
+            temporales = []
+            for mat in {m for m in originales if m and m.node_tree}:
+                nodo = mat.node_tree.nodes.new("ShaderNodeTexImage")
+                nodo.image = img
+                mat.node_tree.nodes.active = nodo
+                temporales.append((mat, nodo))
+            tmp.collection.objects.link(o)
+            try:
+                for otro in vista.objects:
+                    otro.select_set(otro == o, view_layer=vista)
+                vista.objects.active = o
+                with bpy.context.temp_override(scene=tmp, view_layer=vista, active_object=o, object=o,
+                                               selected_objects=[o], selected_editable_objects=[o]):
+                    bpy.ops.object.bake(type="DIFFUSE", pass_filter={"COLOR"}, use_clear=True)
+            except Exception as e:  # noqa: BLE001
+                log("AVISO no se pudo hornear", o.name, e)
+                malla.uv_layers.remove(uv)
+                malla.uv_layers.active_index = activa_antes
+                bpy.data.images.remove(img)
+                continue
+            finally:
+                tmp.collection.objects.unlink(o)
+                for mat, nodo in temporales:
+                    mat.node_tree.nodes.remove(nodo)
+            img.pack()
+            base = next((m for m in originales if es_procedural(m)), originales[0])
+            p_orig = principled(base)
+            nuevo = bpy.data.materials.new(f"{base.name}_horneado"[:60])
+            nuevo.use_nodes = True
+            nt = nuevo.node_tree
+            pb = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+            tex = nt.nodes.new("ShaderNodeTexImage")
+            tex.image = img
+            mapa = nt.nodes.new("ShaderNodeUVMap")
+            mapa.uv_map = "visor_horneado"
+            nt.links.new(mapa.outputs["UV"], tex.inputs["Vector"])
+            nt.links.new(tex.outputs["Color"], pb.inputs["Base Color"])
+            if p_orig:
+                for nombre in ("Roughness", "Metallic"):
+                    s = p_orig.inputs.get(nombre)
+                    if s is not None and not s.is_linked:
+                        pb.inputs[nombre].default_value = s.default_value
+                    elif nombre == "Roughness":
+                        pb.inputs[nombre].default_value = 0.85
+            for s in o.material_slots:
+                s.material = nuevo
+            log("HORNEADO", o.name, f"{w}x{h}")
+            hechos += 1
+    finally:
+        bpy.data.scenes.remove(tmp)
+    return hechos
+
+
+def colores_promedio() -> int:
+    """Materiales procedurales restantes: color fijo = promedio de sus nodos."""
+    cambiados = 0
+    for mat in bpy.data.materials:
+        if not mat.users or mat.library or not es_procedural(mat):
+            continue
+        p = principled(mat)
+        entrada = p.inputs["Base Color"]
+        tipos = nodos_aguas_arriba(entrada)
+        if tipos & TIPOS_IMAGEN:
+            continue  # el exportador ya usa la imagen de la cadena
+        r, g, b = (max(0.0, min(1.0, c)) for c in _color(entrada))
+        for enlace in list(entrada.links):
+            mat.node_tree.links.remove(enlace)
+        entrada.default_value = (r, g, b, 1.0)
+        cambiados += 1
+    return cambiados
+
+
+horneados = 0
+if os.environ.get("VISOR_SIN_HORNEO") != "1":
+    t_horneo = time.time()
+    try:
+        horneados = hornear(superficies_para_hornear())
+    except Exception as e:  # noqa: BLE001
+        log("AVISO horneo falló", e)
+    log("HORNEO", horneados, "superficies", f"{time.time() - t_horneo:.1f} s")
+promediados = colores_promedio()
+log("COLORES promedio en", promediados, "materiales")
+
 # ─────────────── 3. Grupos por colección ───────────────
 visibles = [o for o in scene.objects if o.type in TIPOS and o.visible_get(view_layer=capa_vista) and not o.hide_render]
 visibles_set = set(visibles)
@@ -452,6 +816,8 @@ manifiesto = {
         "faltantes": [{"archivo": k, "materiales": sorted(v)[:20]} for k, v in sorted(faltantes.items())],
     },
     "proxies_quitados": quitados,
+    "superficies_horneadas": horneados,
+    "colores_promedio": promediados,
     "segundos": round(time.time() - inicio, 1),
 }
 (SALIDA / "manifiesto.json").write_text(json.dumps(manifiesto, ensure_ascii=False, indent=2), encoding="utf-8")
