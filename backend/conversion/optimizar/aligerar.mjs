@@ -14,6 +14,10 @@
 //      no cabe en el presupuesto, se ralean las copias (menos densidad, misma variedad).
 //      Los grupos con pocas copias (árboles grandes) nunca se ralean.
 //   4. Los grupos repetidos se parten en zonas, para que el celular no dibuje lo que no está en pantalla.
+//   5. Materiales sencillos: sin transmisión (obliga a dibujar la escena dos veces), barniz, terciopelo,
+//      anisotropía ni reflejo especular aparte. Hojas/flores con transmisión quedan opacas; vidrio,
+//      policarbonato y agua pasan a transparencia simple. Hojas con alfa en la textura usan «recorte»
+//      (alpha mask): se dibujan una sola vez y sin ordenar.
 //
 // Imprime un JSON por capa con antes/después y uno final con el resumen.
 import { statSync } from 'node:fs';
@@ -175,6 +179,37 @@ function simplificarMalla(doc, malla, ratio, bruto, buffer) {
   }
 }
 
+const VEGETAL = /veg|hoja|leaf|pasto|grass|flor|flower|bractea|fruto|planta|arbol|tree|cesped|helecho|fern/i;
+const EXT_CAROS = ['KHR_materials_clearcoat', 'KHR_materials_sheen', 'KHR_materials_anisotropy', 'KHR_materials_specular',
+  'KHR_materials_iridescence', 'KHR_materials_volume', 'KHR_materials_ior', 'KHR_materials_dispersion'];
+
+function simplificarMaterial(mat) {
+  const transmision = mat.getExtension('KHR_materials_transmission');
+  if (transmision) {
+    const t = transmision.getTransmissionFactor();
+    mat.setExtension('KHR_materials_transmission', null);
+    // Vidrio, policarbonato, agua: transparencia simple. Hojas y flores: opacas (se ven casi igual).
+    if (t > 0.05 && !VEGETAL.test(mat.getName()) && !mat.getBaseColorTexture()) {
+      const c = mat.getBaseColorFactor();
+      mat.setBaseColorFactor([c[0], c[1], c[2], Math.min(c[3], Math.max(0.25, 1 - 0.7 * t))]).setAlphaMode('BLEND');
+    }
+  }
+  // Algunos materiales sacan su color solo del «terciopelo» (sheen) con el color base en negro
+  // (p. ej. el pasto del terreno). Al quitarlo, ese color pasa a ser el color base.
+  const sheen = mat.getExtension('KHR_materials_sheen');
+  if (sheen) {
+    const base = mat.getBaseColorFactor();
+    const s = sheen.getSheenColorFactor();
+    if (!mat.getBaseColorTexture() && Math.max(base[0], base[1], base[2]) < Math.max(s[0], s[1], s[2])) {
+      mat.setBaseColorFactor([s[0], s[1], s[2], 1]);
+      const t = sheen.getSheenColorTexture();
+      if (t) mat.setBaseColorTexture(t);
+    }
+  }
+  for (const nombre of EXT_CAROS) mat.setExtension(nombre, null);
+  if (mat.getAlphaMode() === 'BLEND' && mat.getBaseColorTexture()) mat.setAlphaMode('MASK').setAlphaCutoff(0.5);
+}
+
 /** Hash estable 0..1 para elegir qué copias quedan (mismo resultado en cada conversión). */
 const hash = i => {
   let h = Math.imul(i ^ 0x9e3779b9, 0x85ebca6b);
@@ -260,6 +295,8 @@ for (const [entrada, salida] of pares) {
     const kReal = g.malla.listParents().filter(p => p.propertyType === 'Node').reduce((a, n) => a + copiasNodo(n), 0);
     despues += tReal * kReal;
   }
+
+  for (const mat of root.listMaterials()) simplificarMaterial(mat);
 
   // Objetos únicos: se sacan de su jerarquía (conservando posición) para unirlos por material.
   for (const n of root.listNodes()) {
