@@ -41,9 +41,14 @@ Optimizador = Callable[[Path, Path], None]
 Aligerador = Callable[[list[Path], Path], None]
 
 
-def nombre_liviana(archivo: str) -> str:
-    """capa-00.glb -> capa-00.liviana.glb (versión para celulares)."""
-    return f"{archivo[:-4]}.liviana.glb" if archivo.lower().endswith(".glb") else f"{archivo}.liviana.glb"
+# Versiones aligeradas que se generan de cada proyecto (ver aligerar.mjs), de más a menos simple.
+NIVELES = ("liviana", "media")
+
+
+def nombre_liviana(archivo: str, nivel: str = "liviana") -> str:
+    """capa-00.glb -> capa-00.liviana.glb / capa-00.media.glb (versiones para celulares)."""
+    base = archivo[:-4] if archivo.lower().endswith(".glb") else archivo
+    return f"{base}.{nivel}.glb"
 
 
 class ErrorConversion(Exception):
@@ -135,29 +140,33 @@ def optimizar_con_node(glb: Path, log_path: Path) -> None:
 
 
 def aligerar_con_node(glbs: list[Path], log_path: Path) -> None:
-    """Versión liviana del proyecto completo (ver aligerar.mjs). Todo o nada: si algo falla no queda ninguna."""
+    """Versiones liviana y media del proyecto completo (ver aligerar.mjs).
+
+    Cada nivel es todo o nada: si algo falla, de ese nivel no queda ninguna capa (el visor usa otra).
+    """
     node = shutil.which("node")
     if not glbs or not node or not ALIGERADOR.is_file() or not (ALIGERADOR.parent / "node_modules").is_dir():
         return
-    temporales = [g.with_name(f".tmp-{nombre_liviana(g.name)}") for g in glbs]
-    args = [str(x) for par in zip(glbs, temporales) for x in par]
-    with open(log_path, "a", encoding="utf-8") as log:
-        log.write(f"ALIGERAR {len(glbs)} capas\n")
-        log.flush()
-        try:
-            res = subprocess.run(
-                [node, "--max-old-space-size=6000", str(ALIGERADOR), *args],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=LIMITE_ALIGERAR,
-            )
-            log.write(res.stdout[-6000:])
-            if res.returncode == 0 and all(t.is_file() and t.stat().st_size > 0 for t in temporales):
-                for g, t in zip(glbs, temporales):
-                    t.replace(g.with_name(nombre_liviana(g.name)))
-        except (subprocess.TimeoutExpired, OSError) as e:
-            log.write(f"ALIGERAR falló: {e}\n")
-        finally:
-            for t in temporales:
-                t.unlink(missing_ok=True)
+    for nivel in NIVELES:
+        temporales = [g.with_name(f".tmp-{nombre_liviana(g.name, nivel)}") for g in glbs]
+        args = [str(x) for par in zip(glbs, temporales) for x in par]
+        with open(log_path, "a", encoding="utf-8") as log:
+            log.write(f"ALIGERAR {nivel} {len(glbs)} capas\n")
+            log.flush()
+            try:
+                res = subprocess.run(
+                    [node, "--max-old-space-size=6000", str(ALIGERADOR), "--nivel", nivel, *args],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=LIMITE_ALIGERAR,
+                )
+                log.write(res.stdout[-6000:])
+                if res.returncode == 0 and all(t.is_file() and t.stat().st_size > 0 for t in temporales):
+                    for g, t in zip(glbs, temporales):
+                        t.replace(g.with_name(nombre_liviana(g.name, nivel)))
+            except (subprocess.TimeoutExpired, OSError) as e:
+                log.write(f"ALIGERAR {nivel} falló: {e}\n")
+            finally:
+                for t in temporales:
+                    t.unlink(missing_ok=True)
 
 
 class ColaConversion:
@@ -196,7 +205,7 @@ class ColaConversion:
 
     def tiene_liviana(self, p: Proyecto) -> bool:
         carpeta = self.ajustes.proyectos / p.slug
-        return all((carpeta / nombre_liviana(c.archivo)).is_file() for c in p.capas)
+        return all((carpeta / nombre_liviana(c.archivo, n)).is_file() for c in p.capas for n in NIVELES)
 
     def encolar(self, slug: str) -> None:
         if self.sincronica:
@@ -272,7 +281,7 @@ class ColaConversion:
                     self.optimizador(salida / c["archivo"], subida / "conversion.log")
             if self.aligerador:
                 capas = json.loads((salida / "manifiesto.json").read_text(encoding="utf-8")).get("capas", [])
-                self._actualizar(slug, mensaje="Preparando la versión liviana para celulares…")
+                self._actualizar(slug, mensaje="Preparando las versiones ligera y media para celulares…")
                 self.aligerador([salida / c["archivo"] for c in capas], subida / "conversion.log")
             self._registrar(slug, salida, blend.name, time.time() - inicio)
         except Exception as error:  # noqa: BLE001

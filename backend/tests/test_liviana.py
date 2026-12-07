@@ -17,6 +17,7 @@ from .test_api import entorno  # noqa: F401  (fixture)
 def test_nombre_liviana():
     assert nombre_liviana("capa-00.glb") == "capa-00.liviana.glb"
     assert nombre_liviana("Base.GLB") == "Base.liviana.glb"
+    assert nombre_liviana("capa-00.glb", "media") == "capa-00.media.glb"
 
 
 def test_sin_version_liviana_el_detalle_la_deja_vacia(entorno):  # noqa: F811
@@ -41,6 +42,20 @@ def test_con_version_liviana_se_publica_y_se_entrega(entorno):  # noqa: F811
     assert d["bytes_liviano"] == 18
     r = entorno.get(base["url_liviana"])
     assert r.status_code == 200 and r.content.startswith(b"glTF")
+    # La media se publica aparte (aquí todavía no existe).
+    assert d["bytes_media"] is None and base["url_media"] is None
+
+
+def test_version_media(entorno):  # noqa: F811
+    ajustes: Ajustes = entorno.app.state.ajustes
+    carpeta = ajustes.proyectos / "casa-prueba"
+    for nombre in ("base.media.glb", "muebles.media.glb"):
+        (carpeta / nombre).write_bytes(b"glTF" + b"\0" * 16)
+    d = entorno.get("/api/proyectos/casa-prueba").json()
+    assert d["bytes_media"] == 40
+    url = next(c for c in d["capas"] if c["clave"] == "base")["url_media"]
+    assert "/archivos/base.media.glb?v=" in url
+    assert entorno.get(url).status_code == 200
 
 
 def test_no_entrega_livianas_de_archivos_no_registrados(entorno):  # noqa: F811
@@ -67,8 +82,13 @@ def test_al_iniciar_genera_las_livianas_que_faltan(tmp_path: Path):
     cola, ajustes = _cola(tmp_path, llamadas)
     cola.iniciar()
     assert llamadas == [["capa-00.glb"]]
-    # Si ya existe, no se repite.
+    # Con solo la ligera todavía falta la media: se vuelve a pedir.
     (ajustes.proyectos / "p" / "capa-00.liviana.glb").write_bytes(b"glTF")
+    llamadas.clear()
+    cola.iniciar()
+    assert llamadas == [["capa-00.glb"]]
+    # Con las dos, no se repite.
+    (ajustes.proyectos / "p" / "capa-00.media.glb").write_bytes(b"glTF")
     llamadas.clear()
     cola.iniciar()
     assert llamadas == []

@@ -15,7 +15,7 @@ from sqlmodel import Session, select
 
 from . import comprimidos
 from .config import Ajustes
-from .conversion import TEXTURAS_EXTRA, TRABAJO_LIVIANA, ColaConversion, ErrorConversion, Ejecutor, extraer_zip, nombre_liviana
+from .conversion import NIVELES, TEXTURAS_EXTRA, TRABAJO_LIVIANA, ColaConversion, ErrorConversion, Ejecutor, extraer_zip, nombre_liviana
 from .db import crear_motor
 from .maqueta import CANALES_MAX, Maqueta, crear_router
 from .models import Proyecto
@@ -98,9 +98,11 @@ class CapaPublica(BaseModel):
     url: str
     base: bool
     bytes: int
-    # Versión para celulares (más simple y comprimida). None si todavía no existe.
+    # Versiones para celulares (ligera y media). None si todavía no existen.
     url_liviana: str | None = None
     bytes_liviana: int | None = None
+    url_media: str | None = None
+    bytes_media: int | None = None
 
 
 class VistaPublica(BaseModel):
@@ -133,6 +135,7 @@ class ProyectoDetalle(BaseModel):
     vistas: list[VistaPublica]
     bytes: int
     bytes_liviano: int | None = None
+    bytes_media: int | None = None
     texturas: EstadoTexturas
     luces: list[Luz]
     puede_reconvertir: bool
@@ -214,12 +217,14 @@ def create_app(
         return f"/api/proyectos/{proyecto.slug}/archivos/{nombre}?v={version}"
 
     def capa_publica(p: Proyecto, c) -> CapaPublica:
-        liviana = ajustes.proyectos / p.slug / nombre_liviana(c.archivo)
-        existe = liviana.is_file()
+        extra: dict[str, Any] = {}
+        for nivel in NIVELES:
+            ruta = ajustes.proyectos / p.slug / nombre_liviana(c.archivo, nivel)
+            existe = ruta.is_file()
+            extra[f"url_{nivel}"] = url_archivo(p, ruta.name) if existe else None
+            extra[f"bytes_{nivel}"] = ruta.stat().st_size if existe else None
         return CapaPublica(
-            clave=c.clave, etiqueta=c.etiqueta, url=url_archivo(p, c.archivo), base=c.base, bytes=c.bytes,
-            url_liviana=url_archivo(p, liviana.name) if existe else None,
-            bytes_liviana=liviana.stat().st_size if existe else None,
+            clave=c.clave, etiqueta=c.etiqueta, url=url_archivo(p, c.archivo), base=c.base, bytes=c.bytes, **extra,
         )
 
     @app.get("/api/salud")
@@ -418,7 +423,7 @@ def create_app(
 
     @app.post("/api/proyectos/{slug}/liviana", status_code=202)
     def generar_liviana(slug: str, s: Session = Depends(sesion)):
-        """Vuelve a generar la versión para celulares sin reconvertir desde Blender."""
+        """Vuelve a generar las versiones para celulares (ligera y media) sin reconvertir desde Blender."""
         p = buscar(s, slug)
         if p.estado != "listo":
             raise HTTPException(409, "El proyecto tiene que estar listo")
@@ -440,6 +445,7 @@ def create_app(
         p = buscar(s, slug)
         capas = [capa_publica(p, c) for c in p.capas]
         livianas = [c.bytes_liviana for c in capas]
+        medias = [c.bytes_media for c in capas]
         return ProyectoDetalle(
             slug=p.slug,
             nombre=p.nombre,
@@ -453,6 +459,7 @@ def create_app(
             bytes=sum(c.bytes for c in p.capas),
             # Solo si todas las capas tienen versión liviana (si no, el visor usa la completa).
             bytes_liviano=sum(livianas) if livianas and None not in livianas else None,
+            bytes_media=sum(medias) if medias and None not in medias else None,
             texturas=EstadoTexturas(**(p.texturas or {})),
             luces=[Luz(**luz) for luz in (p.luces or [])],
             puede_reconvertir=(ajustes.subidas / p.slug).is_dir(),
@@ -513,7 +520,7 @@ def create_app(
     def archivo(slug: str, nombre: str, s: Session = Depends(sesion)):
         p = buscar(s, slug)
         # Solo se entregan archivos registrados en la base de datos para ese proyecto.
-        permitidos = {c.archivo for c in p.capas} | {nombre_liviana(c.archivo) for c in p.capas}
+        permitidos = {c.archivo for c in p.capas} | {nombre_liviana(c.archivo, n) for c in p.capas for n in NIVELES}
         permitidos |= {p.cielo} if p.cielo else set()
         ruta = ajustes.proyectos / p.slug / nombre
         if nombre not in permitidos or not NOMBRE_SEGURO.match(nombre) or not ruta.is_file():

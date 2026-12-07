@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatoMB, type Proyecto } from '../api';
-import { calidadInicial, guardarCalidad, tieneLiviana, type Calidad } from './calidad';
+import { bytesCalidad, calidadesDisponibles, calidadInicial, guardarCalidad, type Calidad } from './calidad';
+
+const NOMBRE_CALIDAD: Record<Calidad, string> = { liviana: 'Ligera', media: 'Media', completa: 'Completa' };
 import EditorLuces from './EditorLuces';
 import Gizmo from './Gizmo';
 import {
@@ -45,7 +47,8 @@ export default function Visor({ proyecto }: { proyecto: Proyecto }) {
   const [calidad, setCalidad] = useState<Calidad>(() => calidadInicial(proyecto));
   const [estado, setEstado] = useState<Snapshot>(() => snapshotInicial(proyecto, calidad));
   const motor = useCallback(() => motorRef.current, []);
-  const conLiviana = tieneLiviana(proyecto);
+  const calidades = calidadesDisponibles(proyecto);
+  const masLiviana = calidades[0];
   const [sincronizar, setSincronizar] = useState(true);
   const maqueta = useMaqueta(proyecto.slug, estado.luces, estado.noche, sincronizar);
 
@@ -101,9 +104,9 @@ export default function Visor({ proyecto }: { proyecto: Proyecto }) {
               {estado.fase === 'cargando' && (
                 <progress max={100} value={estado.progreso ?? undefined} aria-label="Progreso de descarga" />
               )}
-              {estado.fase === 'cargando' && conLiviana && calidad === 'completa' && (
-                <button type="button" className="enlace-aviso" onClick={() => elegirCalidad('liviana')}>
-                  ¿Va lento? Abrir la versión ligera ({formatoMB(proyecto.bytes_liviano ?? 0)})
+              {estado.fase === 'cargando' && masLiviana !== calidad && (
+                <button type="button" className="enlace-aviso" onClick={() => elegirCalidad(masLiviana)}>
+                  ¿Va lento? Abrir la versión {NOMBRE_CALIDAD[masLiviana].toLowerCase()} ({formatoMB(bytesCalidad(proyecto, masLiviana))})
                 </button>
               )}
               {estado.fase === 'error' && (
@@ -169,16 +172,15 @@ export default function Visor({ proyecto }: { proyecto: Proyecto }) {
               Sombras
             </label>
           </div>
-          {conLiviana && (
+          {calidades.length > 1 && (
             <div className="campo-caja">
               <span id="titulo-calidad">Calidad del modelo</span>
               <div className="segmentado segmentado-calidad" role="group" aria-labelledby="titulo-calidad">
-                <button type="button" aria-pressed={calidad === 'liviana'} onClick={() => elegirCalidad('liviana')}>
-                  Ligera <small>{formatoMB(proyecto.bytes_liviano ?? 0)}</small>
-                </button>
-                <button type="button" aria-pressed={calidad === 'completa'} onClick={() => elegirCalidad('completa')}>
-                  Completa <small>{formatoMB(proyecto.bytes)}</small>
-                </button>
+                {calidades.map(c => (
+                  <button key={c} type="button" aria-pressed={calidad === c} onClick={() => elegirCalidad(c)}>
+                    {NOMBRE_CALIDAD[c]} <small>{formatoMB(bytesCalidad(proyecto, c))}</small>
+                  </button>
+                ))}
               </div>
             </div>
           )}

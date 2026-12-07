@@ -7,6 +7,8 @@ export interface CapaApi {
   /** Versión para celulares; null mientras el servidor la prepara. */
   url_liviana?: string | null;
   bytes_liviana?: number | null;
+  url_media?: string | null;
+  bytes_media?: number | null;
 }
 
 export interface VistaApi {
@@ -57,6 +59,7 @@ export interface Proyecto {
   bytes: number;
   /** Peso total de la versión liviana (solo si todas las capas la tienen). */
   bytes_liviano?: number | null;
+  bytes_media?: number | null;
   texturas?: EstadoTexturas;
   luces?: Luz[];
   puede_reconvertir?: boolean;

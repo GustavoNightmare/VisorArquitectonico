@@ -47,7 +47,7 @@ export interface OpcionesMotor {
   proyecto: Proyecto;
   alCambiar: (estado: Snapshot) => void;
   ejes: () => (SVGGElement | null)[];
-  /** 'liviana' usa los modelos simplificados y ajustes de rendimiento para celulares. */
+  /** 'liviana' y 'media' usan los modelos simplificados y ajustes de rendimiento para celulares. */
   calidad?: Calidad;
 }
 
@@ -87,8 +87,8 @@ export function snapshotInicial(p: Proyecto, calidad: Calidad = 'completa'): Sna
     vista: p.vistas[0]?.clave ?? 'orbita',
     vistas: p.vistas.filter(v => v.tipo !== 'camara_gltf').map(v => v.clave),
     capas: p.capas.filter(c => !c.base).map(c => ({ clave: c.clave, etiqueta: c.etiqueta, estado: 'pendiente', visible: true })),
-    // En la versión ligera las sombras empiezan apagadas: dibujarlas cuesta casi otro cuadro completo.
-    sombras: calidad !== 'liviana',
+    // En las versiones para celular las sombras empiezan apagadas: cuestan casi otro cuadro completo.
+    sombras: calidad === 'completa',
     hora: p.hora_inicial,
     triangulos: null,
     noche: nivelNoche(p.hora_inicial),
@@ -144,10 +144,13 @@ export class MotorParque {
     proj: new THREE.Vector3(),
   };
 
+  /** Ligera o media: ajustes de rendimiento para celulares. */
   private readonly liviana: boolean;
+  private readonly calidad: Calidad;
 
   constructor(private readonly o: OpcionesMotor) {
-    this.liviana = o.calidad === 'liviana';
+    this.calidad = o.calidad ?? 'completa';
+    this.liviana = this.calidad !== 'completa';
     this.estado = snapshotInicial(o.proyecto, o.calidad);
     this.debug = {
       ready: false, error: null, status: 'loading', cameraMode: this.estado.vista,
@@ -214,7 +217,7 @@ export class MotorParque {
     }
     const r = this.renderer;
     // Menos píxeles por dibujar en la versión ligera (la diferencia en un celular apenas se ve).
-    r.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.liviana ? 1.25 : 1.5));
+    r.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.calidad === 'liviana' ? 1.25 : 1.5));
     r.outputColorSpace = THREE.SRGBColorSpace;
     r.toneMapping = THREE.AgXToneMapping;
     r.toneMappingExposure = 1;
@@ -295,8 +298,8 @@ export class MotorParque {
     const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
     try {
       let ultimo = -1;
-      this.debug.calidad = this.liviana ? 'liviana' : 'completa';
-      const gltf = await loader.loadAsync(urlCapa(base, this.liviana ? 'liviana' : 'completa'), ev => {
+      this.debug.calidad = this.calidad;
+      const gltf = await loader.loadAsync(urlCapa(base, this.calidad), ev => {
         if (this.destruido || this.estado.fase === 'error' || !ev.lengthComputable || !ev.total) return;
         const p = Math.min(100, Math.floor((100 * ev.loaded) / ev.total));
         if (p === ultimo) return;
@@ -368,7 +371,7 @@ export class MotorParque {
       layers[capa.clave] = 'loading';
       this.actualizarCapa(capa.clave, { estado: 'cargando' }, `Agregando ${capa.etiqueta.toLowerCase()} · ${i + 1}/${capas.length}`);
       try {
-        const gltf = await loader.loadAsync(urlCapa(capa, this.liviana ? 'liviana' : 'completa'));
+        const gltf = await loader.loadAsync(urlCapa(capa, this.calidad));
         if (this.destruido) return;
         gltf.scene.name = `capa-${capa.clave}`;
         pivot.add(gltf.scene);
@@ -856,7 +859,7 @@ export class MotorParque {
         padre = padre.parent;
       }
       mesh.castShadow = !denso && !SIN_SOMBRA.test(mesh.name.toLowerCase());
-      // Ligera: las copias repetidas (plantas, piedras) no proyectan sombra; es lo que más cuesta.
+      // Ligera/media: las copias repetidas (plantas, piedras) no proyectan sombra; es lo que más cuesta.
       if (this.liviana && (mesh as THREE.InstancedMesh).isInstancedMesh) mesh.castShadow = false;
       if (!mesh.geometry.hasAttribute('uv')) return;
       for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {

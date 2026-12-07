@@ -1,6 +1,11 @@
-// Versión liviana de un proyecto para celulares.
+// Versiones livianas de un proyecto para celulares.
 //
-//   node aligerar.mjs [--presupuesto 2500000] [--textura 1024] entrada1.glb salida1.glb [entrada2.glb salida2.glb …]
+//   node aligerar.mjs [--nivel liviana|media] [--presupuesto N] [--textura px] entrada1.glb salida1.glb [entrada2.glb salida2.glb …]
+//
+// Niveles:
+//   liviana: carga en segundos y va fluida en cualquier celular; se nota la simplificación.
+//   media:   término medio; ~3 veces más detalle (más copias de plantas, texturas de 2048 px,
+//            arquitectura casi intacta) y conserva los acabados de los materiales.
 //
 // Se pasan TODAS las capas del proyecto juntas: el presupuesto de triángulos es para el proyecto
 // completo (todas las capas visibles) y se reparte donde más pesa.
@@ -38,8 +43,27 @@ const opcion = (nombre, defecto) => {
   args.splice(i, 2);
   return Number.isFinite(v) && v > 0 ? v : defecto;
 };
-const PRESUPUESTO = opcion('--presupuesto', Number(process.env.VISOR_LIVIANO_TRIANGULOS || 2_500_000));
-const TEXTURA = opcion('--textura', Number(process.env.VISOR_LIVIANO_TEXTURA || 1024));
+const NIVELES = {
+  liviana: {
+    presupuesto: 2_500_000, textura: 1024, minTrisCopia: 16, minRatioUnico: 0.15, errorForma: 0.01,
+    // Copias mínimas que se conservan según cuántas haya (grava, pasto, flores, arbustos, pocas).
+    ralear: [[20000, 0.1], [1000, 0.18], [100, 0.25], [20, 0.5]], materialesSimples: true,
+  },
+  media: {
+    presupuesto: 8_000_000, textura: 2048, minTrisCopia: 60, minRatioUnico: 0.35, errorForma: 0.003,
+    // La grava/pasto suelto (>20 000 copias) casi no se ve de lejos: se ralea como en la liviana.
+    ralear: [[20000, 0.12], [1000, 0.4], [100, 0.5], [20, 0.75]], materialesSimples: false,
+  },
+};
+const iNivel = args.indexOf('--nivel');
+const nombreNivel = iNivel >= 0 ? args.splice(iNivel, 2)[1] : 'liviana';
+const NIVEL = NIVELES[nombreNivel];
+if (!NIVEL) {
+  console.error(`nivel desconocido: ${nombreNivel} (usa ${Object.keys(NIVELES).join(' o ')})`);
+  process.exit(2);
+}
+const PRESUPUESTO = opcion('--presupuesto', NIVEL.presupuesto);
+const TEXTURA = opcion('--textura', NIVEL.textura);
 const TEXTURA_DETALLE = Math.max(256, Math.round(TEXTURA / 2)); // normal, rugosidad, metal, oclusión
 if (args.length < 2 || args.length % 2) {
   console.error('uso: node aligerar.mjs [--presupuesto N] [--textura px] entrada.glb salida.glb [...]');
@@ -49,10 +73,10 @@ const pares = [];
 for (let i = 0; i < args.length; i += 2) pares.push([args[i], args[i + 1]]);
 
 // Límites de lo que se puede sacrificar.
-const MIN_TRIS_COPIA = 16;   // una copia nunca baja de ~16 triángulos
-const MIN_RATIO_UNICO = 0.15; // un objeto único conserva al menos el 15 % (y solo donde la forma lo permite)
+const MIN_TRIS_COPIA = NIVEL.minTrisCopia;   // una copia nunca baja de esta cantidad de triángulos
+const MIN_RATIO_UNICO = NIVEL.minRatioUnico; // fracción mínima que conserva un objeto único
 const UNICO_SIN_TOCAR = 3000; // objetos únicos de menos triángulos no se simplifican
-const ERROR_FORMA = 0.01;    // error máx.: 1 % del tamaño del objeto
+const ERROR_FORMA = NIVEL.errorForma;        // error máx. como fracción del tamaño del objeto
 const COPIAS_POR_ZONA = 400;
 const MAX_ZONAS = 16;
 
@@ -95,9 +119,11 @@ function plan(g, C) {
     return { s, f: 1, E: E * s };
   }
   // Repetidos: se prefiere simplificar cada copia antes que quitar copias.
-  const sMin = Math.min(1, Math.max(MIN_TRIS_COPIA / g.t, 0.01));
+  // Objetos diminutos y muy numerosos (piedritas) pueden quedar en muy pocos triángulos.
+  const minTris = g.k > 20000 ? Math.min(MIN_TRIS_COPIA, 16) : MIN_TRIS_COPIA;
+  const sMin = Math.min(1, Math.max(minTris / g.t, 0.01));
   // Muchísimas copias (grava, pasto): se pueden ralear más; árboles y pocas copias, nunca.
-  const fMin = g.k > 20000 ? 0.1 : g.k > 1000 ? 0.18 : g.k > 100 ? 0.25 : g.k > 20 ? 0.5 : 1;
+  const fMin = NIVEL.ralear.find(([desde]) => g.k > desde)?.[1] ?? 1;
   const s = Math.max(sMin, Math.pow(x, 0.65));
   const f = Math.max(fMin, Math.min(1, x / s));
   return { s, f, E: g.t * s * g.k * f };
@@ -197,7 +223,7 @@ function simplificarMaterial(mat) {
   // Algunos materiales sacan su color solo del «terciopelo» (sheen) con el color base en negro
   // (p. ej. el pasto del terreno). Al quitarlo, ese color pasa a ser el color base.
   const sheen = mat.getExtension('KHR_materials_sheen');
-  if (sheen) {
+  if (sheen && NIVEL.materialesSimples) {
     const base = mat.getBaseColorFactor();
     const s = sheen.getSheenColorFactor();
     if (!mat.getBaseColorTexture() && Math.max(base[0], base[1], base[2]) < Math.max(s[0], s[1], s[2])) {
@@ -206,7 +232,7 @@ function simplificarMaterial(mat) {
       if (t) mat.setBaseColorTexture(t);
     }
   }
-  for (const nombre of EXT_CAROS) mat.setExtension(nombre, null);
+  if (NIVEL.materialesSimples) for (const nombre of EXT_CAROS) mat.setExtension(nombre, null);
   if (mat.getAlphaMode() === 'BLEND' && mat.getBaseColorTexture()) mat.setAlphaMode('MASK').setAlphaCutoff(0.5);
 }
 
