@@ -1,6 +1,7 @@
 """Cola de conversión: un hilo procesa las subidas una por una con Blender en segundo plano."""
 
 import json
+import os
 import queue
 import shutil
 import subprocess
@@ -17,15 +18,21 @@ from .config import Ajustes
 from .models import Capa, Proyecto, Vista
 
 SCRIPT = Path(__file__).resolve().parents[1] / "conversion" / "convertir_web.py"
+OPTIMIZADOR = Path(__file__).resolve().parents[1] / "conversion" / "optimizar" / "optimizar.mjs"
+# Carpeta (dentro de subidas/<slug>/) con texturas agregadas después de la subida original.
+TEXTURAS_EXTRA = "texturas_extra"
 VISTAS_BASE = [
     ("orbita", "Órbita", "direccion", {"direccion": [1, 0.9, 1.25]}),
     ("cenital", "Cenital", "direccion", {"direccion": [0, 1, 0.001], "cenital": True}),
     ("panoramica", "Panorámica", "direccion", {"direccion": [-1.05, 0.43, 1.25]}),
 ]
-LIMITE_SEGUNDOS = 3 * 3600
+LIMITE_SEGUNDOS = 6 * 3600
+LIMITE_OPTIMIZAR = 30 * 60  # por capa
 
 # (blend, salida, carpetas_busqueda, al_progreso, log) -> None. Debe dejar manifiesto.json en salida.
 Ejecutor = Callable[[Path, Path, list[Path], Callable[[str], None], Path], None]
+# (glb, al_progreso_texto, log) -> None. Reemplaza el GLB por su versión optimizada (o lo deja igual).
+Optimizador = Callable[[Path, Path], None]
 
 
 class ErrorConversion(Exception):
@@ -73,6 +80,8 @@ def ejecutar_blender(ajustes: Ajustes) -> Ejecutor:
                     ultimas = (ultimas + [linea.rstrip()])[-25:]
                     if linea.startswith("VISOR PROGRESO"):
                         al_progreso("Exportando capa " + linea.split("PROGRESO", 1)[1].strip())
+                    elif linea.startswith("VISOR PROXIES"):
+                        al_progreso("Preparando geometría de render…")
                     elif linea.startswith("VISOR TEXTURAS"):
                         al_progreso("Texturas: " + linea.split("TEXTURAS", 1)[1].strip())
             finally:
@@ -85,10 +94,46 @@ def ejecutar_blender(ajustes: Ajustes) -> Ejecutor:
     return ejecutar
 
 
+def optimizar_con_node(glb: Path, log_path: Path) -> None:
+    """Comprime un GLB para la web (Meshopt + texturas WebP, ver optimizar.mjs).
+
+    Si node o el script no están disponibles, o el resultado no es más liviano, se deja el original.
+    """
+    node = shutil.which("node")
+    if not node or not OPTIMIZADOR.is_file() or not (OPTIMIZADOR.parent / "node_modules").is_dir():
+        return
+    tmp = glb.with_suffix(".opt.glb")
+    tam_max = os.environ.get("VISOR_TEXTURA_MAX", "2048")
+    with open(log_path, "a", encoding="utf-8") as log:
+        log.write(f"OPTIMIZAR {glb.name}\n")
+        log.flush()
+        try:
+            res = subprocess.run(
+                [node, str(OPTIMIZADOR), str(glb), str(tmp), tam_max],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=LIMITE_OPTIMIZAR,
+            )
+            log.write(res.stdout[-4000:])
+            if res.returncode == 0 and tmp.is_file() and 0 < tmp.stat().st_size < glb.stat().st_size:
+                tmp.replace(glb)
+        except (subprocess.TimeoutExpired, OSError) as e:
+            log.write(f"OPTIMIZAR falló: {e}\n")
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
 class ColaConversion:
-    def __init__(self, ajustes: Ajustes, motor: Engine, ejecutor: Ejecutor | None = None, sincronica: bool = False):
+    def __init__(
+        self,
+        ajustes: Ajustes,
+        motor: Engine,
+        ejecutor: Ejecutor | None = None,
+        sincronica: bool = False,
+        optimizador: Optimizador | None = None,
+    ):
         self.ajustes = ajustes
         self.motor = motor
+        # Con Blender real se optimiza con node; con ejecutores de prueba, solo si se pasa uno.
+        self.optimizador = optimizador or (None if ejecutor else optimizar_con_node)
         self.ejecutor = ejecutor or ejecutar_blender(ajustes)
         self.sincronica = sincronica
         self.cola: queue.Queue[str] = queue.Queue()
@@ -143,11 +188,18 @@ class ColaConversion:
             directos = sorted((subida / "principal").glob("*.blend")) if (subida / "principal").is_dir() else []
             blend = directos[0] if directos else elegir_blend(fuente / "principal")
             busqueda = [fuente]
+            if (subida / TEXTURAS_EXTRA).is_dir():
+                busqueda.insert(0, subida / TEXTURAS_EXTRA)
             if salida.exists():
                 shutil.rmtree(salida)
             salida.mkdir(parents=True)
             self._actualizar(slug, mensaje=f"Abriendo {blend.name} en Blender…")
             self.ejecutor(blend, salida, busqueda, lambda m: self._actualizar(slug, mensaje=m), subida / "conversion.log")
+            if self.optimizador:
+                capas = json.loads((salida / "manifiesto.json").read_text(encoding="utf-8")).get("capas", [])
+                for i, c in enumerate(capas):
+                    self._actualizar(slug, mensaje=f"Optimizando para web {i + 1}/{len(capas)} {c['etiqueta']}")
+                    self.optimizador(salida / c["archivo"], subida / "conversion.log")
             self._registrar(slug, salida, blend.name, time.time() - inicio)
         except Exception as error:  # noqa: BLE001
             self._actualizar(slug, estado="error", mensaje=str(error)[:500] or error.__class__.__name__)
@@ -170,10 +222,18 @@ class ColaConversion:
                 vistas.append(Vista(clave=f"camara-{j}", etiqueta=nombre, tipo="camara_gltf", orden=len(vistas), datos={"camara": nombre}))
             p.vistas = vistas
             p.cielo = m.get("cielo")
-            faltan = m.get("texturas_faltantes", [])
+            texturas = m.get("texturas") or {
+                "total": 0, "reenlazadas": 0,
+                "faltantes": [{"archivo": a, "materiales": []} for a in m.get("texturas_faltantes", [])],
+            }
+            p.texturas = texturas
+            # Las luces puestas a mano se conservan; las importadas de Blender se renuevan.
+            propias = [luz for luz in (p.luces or []) if luz.get("origen") != "blender"]
+            p.luces = propias + list(m.get("luces", []))
+            faltan = [f["archivo"] for f in texturas.get("faltantes", [])]
             p.mensaje = f"Convertido desde {blend} en {f'{segundos / 60:.1f} min' if segundos >= 60 else f'{segundos:.0f} s'}."
             if faltan:
-                p.mensaje += f" Faltaron {len(faltan)} textura(s): {', '.join(faltan[:5])}{'…' if len(faltan) > 5 else ''}"
+                p.mensaje += f" Faltan {len(faltan)} textura(s): {', '.join(faltan[:5])}{'…' if len(faltan) > 5 else ''}"
             p.estado = "listo"
             s.add(p)
             s.commit()
