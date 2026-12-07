@@ -107,11 +107,11 @@ def test_nombres_repetidos_generan_slug_distinto(crear):
 @pytest.mark.parametrize(
     "archivo, texturas, mensaje",
     [
-        (("casa.obj", BLEND), None, "debe ser .blend o .zip"),
+        (("casa.obj", BLEND), None, "debe ser .blend, .zip, .rar o .7z"),
         (("casa.blend", b"no soy blender"), None, "no parece un .blend"),
         (("casa.zip", b"no soy zip"), None, "no es un .zip"),
         (("casa.zip", zip_con({"a.png": b"x"})), None, "no contiene ningún archivo .blend"),
-        (("casa.blend", BLEND), ("tex.rar", b"x"), "deben ir en un archivo .zip"),
+        (("casa.blend", BLEND), ("tex.exe", b"x"), "deben ir comprimidas en .zip, .rar o .7z"),
     ],
 )
 def test_rechaza_archivos_invalidos(crear, archivo, texturas, mensaje):

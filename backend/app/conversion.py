@@ -7,13 +7,13 @@ import shutil
 import subprocess
 import threading
 import time
-import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
 from sqlalchemy import Engine
 from sqlmodel import Session, select
 
+from . import comprimidos
 from .config import Ajustes
 from .models import Capa, Proyecto, Vista
 
@@ -40,14 +40,16 @@ class ErrorConversion(Exception):
 
 
 def extraer_zip(zip_path: Path, destino: Path) -> None:
-    destino.mkdir(parents=True, exist_ok=True)
-    raiz = destino.resolve()
-    with zipfile.ZipFile(zip_path) as z:
-        for info in z.infolist():
-            final = (destino / info.filename).resolve()
-            if not final.is_relative_to(raiz):
-                raise ErrorConversion(f"Ruta no permitida dentro del zip: {info.filename}")
-        z.extractall(destino)
+    """Extrae un .zip, .rar o .7z revisando que nada quede fuera de `destino`."""
+    try:
+        comprimidos.extraer(zip_path, destino)
+    except comprimidos.ErrorComprimido as e:
+        raise ErrorConversion(str(e)) from e
+
+
+def comprimido_de(carpeta: Path, nombre: str) -> Path | None:
+    """subidas/<slug>/<nombre>.zip|.rar|.7z si existe."""
+    return next((carpeta / f"{nombre}{ext}" for ext in comprimidos.EXTENSIONES if (carpeta / f"{nombre}{ext}").is_file()), None)
 
 
 def elegir_blend(carpeta: Path) -> Path:
@@ -180,11 +182,12 @@ class ColaConversion:
             if fuente.exists():
                 shutil.rmtree(fuente)
             fuente.mkdir(parents=True)
-            # Archivos de la subida: principal/<nombre>.blend  o  principal.zip, y opcionalmente texturas.zip
+            # Archivos de la subida: principal/<nombre>.blend  o  principal.zip|.rar|.7z,
+            # y opcionalmente texturas.zip|.rar|.7z
             for nombre in ("principal", "texturas"):
-                if (subida / f"{nombre}.zip").is_file():
-                    self._actualizar(slug, mensaje="Descomprimiendo…")
-                    extraer_zip(subida / f"{nombre}.zip", fuente / nombre)
+                if archivo := comprimido_de(subida, nombre):
+                    self._actualizar(slug, mensaje=f"Descomprimiendo {archivo.suffix}…")
+                    extraer_zip(archivo, fuente / nombre)
             directos = sorted((subida / "principal").glob("*.blend")) if (subida / "principal").is_dir() else []
             blend = directos[0] if directos else elegir_blend(fuente / "principal")
             busqueda = [fuente]

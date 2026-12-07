@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { formatoMB, subirProyecto, type ProyectoResumen } from '../api';
+import { COMPRIMIDOS, esArchivoComprimido, formatoMB, subirProyecto, type ProyectoResumen } from '../api';
 
 interface Props {
   alSubir: (proyecto: ProyectoResumen) => void;
@@ -20,7 +20,7 @@ export default function SubirProyecto({ alSubir, alCerrar }: Props) {
     return () => control.current?.abort();
   }, []);
 
-  const esZip = archivo?.name.toLowerCase().endsWith('.zip');
+  const esComprimido = Boolean(archivo && esArchivoComprimido(archivo.name));
   const subiendo = estado.tipo === 'subiendo';
 
   async function enviar(e: React.FormEvent<HTMLFormElement>) {
@@ -28,10 +28,13 @@ export default function SubirProyecto({ alSubir, alCerrar }: Props) {
     const datos = new FormData(e.currentTarget);
     const nombre = String(datos.get('nombre') ?? '').trim();
     if (!nombre) return setEstado({ tipo: 'editando', error: 'Escribe un nombre para el proyecto.' });
-    if (!archivo) return setEstado({ tipo: 'editando', error: 'Elige el archivo .blend o .zip del proyecto.' });
-    const ext = archivo.name.toLowerCase().split('.').pop();
-    if (ext !== 'blend' && ext !== 'zip') return setEstado({ tipo: 'editando', error: 'El archivo principal debe ser .blend o .zip.' });
-    if (texturas && !texturas.name.toLowerCase().endsWith('.zip')) return setEstado({ tipo: 'editando', error: 'Las texturas deben ir comprimidas en un .zip.' });
+    if (!archivo) return setEstado({ tipo: 'editando', error: 'Elige el archivo .blend, .zip o .rar del proyecto.' });
+    if (!archivo.name.toLowerCase().endsWith('.blend') && !esArchivoComprimido(archivo.name)) {
+      return setEstado({ tipo: 'editando', error: 'El archivo principal debe ser .blend, .zip, .rar o .7z.' });
+    }
+    if (texturas && !esArchivoComprimido(texturas.name)) {
+      return setEstado({ tipo: 'editando', error: 'Las texturas deben ir comprimidas en .zip, .rar o .7z.' });
+    }
 
     control.current = new AbortController();
     setEstado({ tipo: 'subiendo', avance: 0 });
@@ -65,16 +68,16 @@ export default function SubirProyecto({ alSubir, alCerrar }: Props) {
         </div>
         <div className="campo">
           <label htmlFor="subida-archivo">Archivo de Blender</label>
-          <input id="subida-archivo" type="file" name="archivo" accept=".blend,.zip" required disabled={subiendo} aria-describedby="ayuda-archivo"
+          <input id="subida-archivo" type="file" name="archivo" accept={`.blend,${COMPRIMIDOS}`} required disabled={subiendo} aria-describedby="ayuda-archivo"
             onChange={e => setArchivo(e.currentTarget.files?.[0] ?? null)} />
-          <small id="ayuda-archivo">Un <b>.blend</b>, o un <b>.zip</b> con el .blend y sus texturas.</small>
+          <small id="ayuda-archivo">Un <b>.blend</b>, o un <b>.zip</b> / <b>.rar</b> / <b>.7z</b> con el .blend y sus texturas.</small>
         </div>
         <div className="campo">
           <label htmlFor="subida-texturas">Texturas y recursos <small>(opcional)</small></label>
-          <input id="subida-texturas" type="file" name="texturas" accept=".zip" disabled={subiendo} aria-describedby="ayuda-texturas"
+          <input id="subida-texturas" type="file" name="texturas" accept={COMPRIMIDOS} disabled={subiendo} aria-describedby="ayuda-texturas"
             onChange={e => setTexturas(e.currentTarget.files?.[0] ?? null)} />
           <small id="ayuda-texturas">
-            {esZip ? 'Solo si faltan cosas en el .zip principal.' : 'La carpeta de texturas, HDRI, etc. comprimida en .zip.'}
+            {esComprimido ? 'Solo si faltan cosas en el comprimido principal.' : 'La carpeta de texturas, HDRI, etc. comprimida en .zip, .rar o .7z.'}
           </small>
         </div>
       </div>
@@ -88,7 +91,7 @@ export default function SubirProyecto({ alSubir, alCerrar }: Props) {
           </li>
           <li>
             <b>Si las texturas están en otra carpeta</b> (como <code>diseno_parque</code>): sube el .blend y, en
-            «Texturas y recursos», esa carpeta comprimida en .zip. O comprime todo junto en un solo .zip.
+            «Texturas y recursos», esa carpeta comprimida (.zip, .rar o .7z). O comprime todo junto en un solo archivo.
           </li>
           <li>
             No importa que las rutas del .blend sean de otro computador: las texturas se buscan por nombre de archivo.

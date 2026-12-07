@@ -99,7 +99,7 @@ describe('Subir proyecto', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Elige el archivo');
     await userEvent.upload(screen.getByLabelText('Archivo de Blender'), new File(['x'], 'casa.obj'), { applyAccept: false });
     await userEvent.click(screen.getByRole('button', { name: 'Subir y convertir' }));
-    expect(screen.getByRole('alert')).toHaveTextContent('debe ser .blend o .zip');
+    expect(screen.getByRole('alert')).toHaveTextContent('debe ser .blend, .zip, .rar o .7z');
     expect(subir).not.toHaveBeenCalled();
   });
 

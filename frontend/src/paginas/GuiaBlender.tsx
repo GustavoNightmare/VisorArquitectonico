@@ -15,7 +15,7 @@ export default function GuiaBlender({ alCerrar, alIrASubir }: Props) {
       </div>
 
       <p className="guia-resumen">
-        No necesitas exportar manualmente a GLB: el servidor recibe tu archivo <b>.blend</b> (o un <b>.zip</b>) y lo
+        No necesitas exportar manualmente a GLB: el servidor recibe tu archivo <b>.blend</b> (o un <b>.zip</b>, <b>.rar</b> o <b>.7z</b>) y lo
         convierte automáticamente a capas 3D optimizadas para la web. Para que salgan los colores, materiales y texturas
         sin errores, sigue estos pasos antes de subir.
       </p>

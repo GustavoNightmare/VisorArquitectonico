@@ -3,7 +3,6 @@ import re
 import shutil
 import unicodedata
 import uuid
-import zipfile
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,6 +13,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlmodel import Session, select
 
+from . import comprimidos
 from .config import Ajustes
 from .conversion import TEXTURAS_EXTRA, ColaConversion, ErrorConversion, Ejecutor, extraer_zip
 from .db import crear_motor
@@ -33,7 +33,9 @@ ID_SUBIDA_RE = re.compile(r"^[a-f0-9]{32}$")
 FIRMAS_BLEND = (b"BLENDER", b"\x28\xb5\x2f\xfd", b"\x1f\x8b")
 BLOQUE = 1 << 20
 TAMANO_BLOQUE_SUBIDA = 20 * (1 << 20)  # 20 MB (por debajo del límite de 100 MB de Cloudflare)
-EXT_TEXTURA = {".png", ".jpg", ".jpeg", ".tga", ".tif", ".tiff", ".exr", ".hdr", ".webp", ".bmp", ".zip"}
+EXT_TEXTURA = {".png", ".jpg", ".jpeg", ".tga", ".tif", ".tiff", ".exr", ".hdr", ".webp", ".bmp", *comprimidos.EXTENSIONES}
+EXT_PRINCIPAL = {".blend", *comprimidos.EXTENSIONES}
+TEXTO_COMPRIMIDO = ".zip, .rar o .7z"
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 MAX_LUCES = 300
 
@@ -158,12 +160,15 @@ async def guardar(subida: UploadFile, destino: Path) -> bytes:
 
 
 def validar_zip(ruta: Path, debe_tener_blend: bool) -> None:
-    if not zipfile.is_zipfile(ruta):
-        raise HTTPException(400, f"{ruta.name} no es un .zip válido")
-    if debe_tener_blend:
-        with zipfile.ZipFile(ruta) as z:
-            if not any(n.lower().endswith(".blend") and "__MACOSX" not in n for n in z.namelist()):
-                raise HTTPException(400, "El .zip no contiene ningún archivo .blend")
+    """Valida un .zip, .rar o .7z (y que traiga un .blend si es el archivo principal)."""
+    try:
+        if debe_tener_blend:
+            if not comprimidos.contiene_blend(ruta):
+                raise HTTPException(400, f"El {ruta.suffix} no contiene ningún archivo .blend")
+        else:
+            comprimidos.listar(ruta)
+    except comprimidos.ErrorComprimido as e:
+        raise HTTPException(400, str(e)) from e
 
 
 def create_app(
@@ -216,18 +221,19 @@ def create_app(
     async def subir(
         nombre: str = Form(..., min_length=1, max_length=120),
         descripcion: str = Form("", max_length=600),
-        archivo: UploadFile = File(..., description=".blend (mejor con texturas empaquetadas) o .zip con el .blend y sus texturas"),
-        texturas: UploadFile | None = File(None, description=".zip opcional con texturas, HDRI y recursos"),
+        archivo: UploadFile = File(..., description=".blend (mejor con texturas empaquetadas) o .zip/.rar/.7z con el .blend y sus texturas"),
+        texturas: UploadFile | None = File(None, description=".zip/.rar/.7z opcional con texturas, HDRI y recursos"),
         s: Session = Depends(sesion),
     ):
         nombre = nombre.strip()
         if not nombre:
             raise HTTPException(400, "Escribe un nombre para el proyecto")
         extension = Path(archivo.filename or "").suffix.lower()
-        if extension not in {".blend", ".zip"}:
-            raise HTTPException(400, "El archivo principal debe ser .blend o .zip")
-        if texturas is not None and texturas.filename and Path(texturas.filename).suffix.lower() != ".zip":
-            raise HTTPException(400, "Las texturas deben ir en un archivo .zip")
+        if extension not in EXT_PRINCIPAL:
+            raise HTTPException(400, f"El archivo principal debe ser .blend, {TEXTO_COMPRIMIDO}")
+        ext_tex = Path(texturas.filename).suffix.lower() if texturas is not None and texturas.filename else None
+        if ext_tex and ext_tex not in comprimidos.EXTENSIONES:
+            raise HTTPException(400, f"Las texturas deben ir comprimidas en {TEXTO_COMPRIMIDO}")
 
         base = slug_de(nombre)
         slug, n = base, 2
@@ -241,11 +247,11 @@ def create_app(
                 if not cabecera.startswith(FIRMAS_BLEND):
                     raise HTTPException(400, "El archivo no parece un .blend de Blender")
             else:
-                await guardar(archivo, carpeta / "principal.zip")
-                validar_zip(carpeta / "principal.zip", debe_tener_blend=True)
-            if texturas is not None and texturas.filename:
-                await guardar(texturas, carpeta / "texturas.zip")
-                validar_zip(carpeta / "texturas.zip", debe_tener_blend=False)
+                await guardar(archivo, carpeta / f"principal{extension}")
+                validar_zip(carpeta / f"principal{extension}", debe_tener_blend=True)
+            if texturas is not None and ext_tex:
+                await guardar(texturas, carpeta / f"texturas{ext_tex}")
+                validar_zip(carpeta / f"texturas{ext_tex}", debe_tener_blend=False)
         except BaseException:
             shutil.rmtree(carpeta, ignore_errors=True)
             raise
@@ -293,13 +299,13 @@ def create_app(
         if len(payload.descripcion) > 600:
             raise HTTPException(400, "La descripción supera el máximo permitido")
         ext = Path(payload.archivo_nombre).suffix.lower()
-        if ext not in {".blend", ".zip"}:
-            raise HTTPException(400, "El archivo principal debe ser .blend o .zip")
+        if ext not in EXT_PRINCIPAL:
+            raise HTTPException(400, f"El archivo principal debe ser .blend, {TEXTO_COMPRIMIDO}")
         if payload.archivo_tamano <= 0:
             raise HTTPException(400, "El archivo principal está vacío")
         if payload.texturas_nombre:
-            if Path(payload.texturas_nombre).suffix.lower() != ".zip":
-                raise HTTPException(400, "Las texturas deben ir en un archivo .zip")
+            if Path(payload.texturas_nombre).suffix.lower() not in comprimidos.EXTENSIONES:
+                raise HTTPException(400, f"Las texturas deben ir comprimidas en {TEXTO_COMPRIMIDO}")
             if payload.texturas_tamano <= 0:
                 raise HTTPException(400, "El archivo de texturas está vacío")
 
@@ -350,11 +356,12 @@ def create_app(
                 if not cabecera.startswith(FIRMAS_BLEND):
                     raise HTTPException(400, "El archivo no parece un .blend de Blender")
             else:
-                _ensamblar_partes(tmp_dir, "archivo", carpeta / "principal.zip", meta["archivo_tamano"])
-                validar_zip(carpeta / "principal.zip", debe_tener_blend=True)
+                _ensamblar_partes(tmp_dir, "archivo", carpeta / f"principal{ext}", meta["archivo_tamano"])
+                validar_zip(carpeta / f"principal{ext}", debe_tener_blend=True)
             if meta.get("texturas_nombre"):
-                _ensamblar_partes(tmp_dir, "texturas", carpeta / "texturas.zip", meta["texturas_tamano"])
-                validar_zip(carpeta / "texturas.zip", debe_tener_blend=False)
+                ext_tex = Path(meta["texturas_nombre"]).suffix.lower()
+                _ensamblar_partes(tmp_dir, "texturas", carpeta / f"texturas{ext_tex}", meta["texturas_tamano"])
+                validar_zip(carpeta / f"texturas{ext_tex}", debe_tener_blend=False)
         except BaseException:
             shutil.rmtree(carpeta, ignore_errors=True)
             shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -453,15 +460,14 @@ def create_app(
             nombre = Path(archivo_subido.filename or "").name
             ext = Path(nombre).suffix.lower()
             if ext not in EXT_TEXTURA:
-                raise HTTPException(400, f"{nombre or 'archivo'}: formato no admitido (usa imágenes o .zip)")
+                raise HTTPException(400, f"{nombre or 'archivo'}: formato no admitido (usa imágenes o {TEXTO_COMPRIMIDO})")
             seguro = re.sub(r"[^\w.-]+", "_", nombre)
-            if ext == ".zip":
-                tmp = destino / f".{uuid.uuid4().hex}.zip"
+            if ext in comprimidos.EXTENSIONES:
+                tmp = destino / f".{uuid.uuid4().hex}{ext}"
                 await guardar(archivo_subido, tmp)
                 try:
                     validar_zip(tmp, debe_tener_blend=False)
-                    with zipfile.ZipFile(tmp) as z:
-                        guardados += [Path(n).name for n in z.namelist() if not n.endswith("/")]
+                    guardados += [Path(n.replace("\\", "/")).name for n in comprimidos.listar(tmp)]
                     extraer_zip(tmp, destino / Path(seguro).stem)
                 except ErrorConversion as e:
                     raise HTTPException(400, str(e)) from e

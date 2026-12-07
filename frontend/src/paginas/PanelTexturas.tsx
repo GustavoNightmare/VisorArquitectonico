@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { reconvertirProyecto, subirTexturas, type Proyecto, type ResultadoTexturas } from '../api';
 
-const ACEPTA = '.png,.jpg,.jpeg,.tga,.tif,.tiff,.exr,.hdr,.webp,.bmp,.zip';
+const ACEPTA = '.png,.jpg,.jpeg,.tga,.tif,.tiff,.exr,.hdr,.webp,.bmp,.zip,.rar,.7z';
 
 /** Muestra si el proyecto tiene todas sus texturas y permite subir las que faltan. */
 export default function PanelTexturas({ proyecto }: { proyecto: Proyecto }) {
@@ -54,7 +54,7 @@ export default function PanelTexturas({ proyecto }: { proyecto: Proyecto }) {
     <section className="panel-texturas" aria-labelledby="titulo-texturas">
       <h2 id="titulo-texturas">Faltan {faltantes.length} de {tex.total || faltantes.length} texturas</h2>
       <p>
-        El modelo se ve, pero estos materiales salen sin su imagen. Sube los archivos (sueltos o en un .zip,
+        El modelo se ve, pero estos materiales salen sin su imagen. Sube los archivos (sueltos o en un .zip/.rar/.7z,
         con el mismo nombre) y vuelve a convertir: el servidor los encuentra solo.
       </p>
       <details>

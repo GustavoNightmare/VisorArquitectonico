@@ -124,7 +124,11 @@ export interface ResultadoTexturas {
   siguen_faltando: string[];
 }
 
-/** Sube texturas que faltaron (imágenes sueltas o .zip). Se usan al reconvertir. */
+/** Formatos comprimidos que acepta el servidor. */
+export const COMPRIMIDOS = '.zip,.rar,.7z';
+export const esArchivoComprimido = (nombre: string) => /\.(zip|rar|7z)$/i.test(nombre);
+
+/** Sube texturas que faltaron (imágenes sueltas o .zip/.rar/.7z). Se usan al reconvertir. */
 export async function subirTexturas(slug: string, archivos: File[]): Promise<ResultadoTexturas> {
   const form = new FormData();
   for (const a of archivos) form.append('archivos', a);
