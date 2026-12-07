@@ -8,6 +8,8 @@ from . import models  # noqa: F401  (registra las tablas)
 MIGRACIONES = [
     ("proyecto", "estado", "VARCHAR NOT NULL DEFAULT 'listo'"),
     ("proyecto", "mensaje", "VARCHAR NOT NULL DEFAULT ''"),
+    ("proyecto", "texturas", "JSON NOT NULL DEFAULT '{}'"),
+    ("proyecto", "luces", "JSON NOT NULL DEFAULT '[]'"),
 ]
 
 

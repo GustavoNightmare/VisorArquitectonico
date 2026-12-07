@@ -25,6 +25,11 @@ class Ajustes:
     def subidas(self) -> Path:
         return self.datos / "subidas"
 
+    @property
+    def maqueta(self) -> Path:
+        """Configuración de la maqueta física (token de la ESP32)."""
+        return self.datos / "maqueta.json"
+
     @classmethod
     def desde_entorno(cls) -> "Ajustes":
         return cls(

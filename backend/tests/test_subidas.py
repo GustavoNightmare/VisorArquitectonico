@@ -80,7 +80,8 @@ def test_sube_blend_y_texturas_y_queda_listo(crear):
 
     d = cliente.get("/api/proyectos/casa-alamo").json()
     assert d["estado"] == "listo"
-    assert "Faltaron 1 textura(s): ladrillo.png" in d["mensaje"]
+    assert "Faltan 1 textura(s): ladrillo.png" in d["mensaje"]
+    assert d["texturas"]["faltantes"] == [{"archivo": "ladrillo.png", "materiales": []}]
     assert [(c["clave"], c["base"]) for c in d["capas"]] == [("capa-01", True), ("capa-00", False)]
     assert [v["clave"] for v in d["vistas"]] == ["orbita", "cenital", "panoramica", "camara-0"]
     assert d["vistas"][-1] == {"clave": "camara-0", "etiqueta": "Camara entrada", "tipo": "camara_gltf", "datos": {"camara": "Camara entrada"}}
@@ -207,3 +208,52 @@ def test_elegir_blend(tmp_path):
     assert elegir_blend(tmp_path).name == "grande.blend"
     with pytest.raises(ErrorConversion):
         elegir_blend(tmp_path / "nada")
+
+
+def test_subida_por_partes_blend(crear):
+    cliente, conversor, ajustes = crear()
+    contenido = b"BLENDER-v305" + b"A" * 500
+    r = cliente.post(
+        "/api/subidas",
+        json={
+            "nombre": "Casa Por Partes",
+            "descripcion": "Prueba",
+            "archivo_nombre": "casa.blend",
+            "archivo_tamano": len(contenido),
+        },
+    )
+    assert r.status_code == 201
+    subida_id = r.json()["id"]
+    mitad = len(contenido) // 2
+    for idx, trozo in enumerate((contenido[:mitad], contenido[mitad:])):
+        rb = cliente.post(
+            f"/api/subidas/{subida_id}/bloque",
+            data={"tipo": "archivo", "indice": str(idx)},
+            files={"datos": (f"archivo-{idx}.part", trozo, "application/octet-stream")},
+        )
+        assert rb.status_code == 200
+    rf = cliente.post(f"/api/subidas/{subida_id}/finalizar")
+    assert rf.status_code == 202
+    assert rf.json()["slug"] == "casa-por-partes"
+    assert rf.json()["estado"] == "procesando"
+    assert cliente.get("/api/proyectos/casa-por-partes").json()["estado"] == "listo"
+    assert (ajustes.subidas / "casa-por-partes" / "principal" / "casa.blend").read_bytes() == contenido
+    assert not (ajustes.subidas / f".tmp-{subida_id}").exists()
+    assert len(conversor.llamadas) == 1
+
+
+def test_subida_por_partes_cancelar_limpia_temporal(crear):
+    cliente, _, ajustes = crear()
+    r = cliente.post(
+        "/api/subidas",
+        json={
+            "nombre": "Cancelado",
+            "archivo_nombre": "casa.blend",
+            "archivo_tamano": 100,
+        },
+    )
+    subida_id = r.json()["id"]
+    assert (ajustes.subidas / f".tmp-{subida_id}").is_dir()
+    assert cliente.delete(f"/api/subidas/{subida_id}").status_code == 204
+    assert not (ajustes.subidas / f".tmp-{subida_id}").exists()
+    assert cliente.post("/api/subidas/id-invalido/finalizar").status_code == 400

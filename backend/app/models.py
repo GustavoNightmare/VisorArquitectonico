@@ -18,6 +18,12 @@ class Proyecto(SQLModel, table=True):
     estado: str = "listo"  # procesando | listo | error
     mensaje: str = ""
     creado: datetime = Field(default_factory=ahora)
+    # Estado de las texturas de la última conversión:
+    # {"total": int, "reenlazadas": int, "faltantes": [{"archivo": str, "materiales": [str]}]}
+    texturas: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    # Luces artificiales para el modo noche (ver LuzPublica en main.py). Las de origen "blender"
+    # se regeneran en cada conversión; las de origen "usuario" se conservan.
+    luces: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON))
 
     capas: list["Capa"] = Relationship(
         back_populates="proyecto",
