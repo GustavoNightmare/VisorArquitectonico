@@ -4,6 +4,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import type { Luz, Proyecto } from '../api';
+import { urlCapa, type Calidad } from './calidad';
 import { GestorLuces, nuevaId } from './luces';
 import { direccionSol, elevacionGrados, luzSegunAltura, nivelNoche } from './sol';
 
@@ -46,6 +47,8 @@ export interface OpcionesMotor {
   proyecto: Proyecto;
   alCambiar: (estado: Snapshot) => void;
   ejes: () => (SVGGElement | null)[];
+  /** 'liviana' usa los modelos simplificados y ajustes de rendimiento para celulares. */
+  calidad?: Calidad;
 }
 
 type Encuadre = { position: THREE.Vector3; target: THREE.Vector3 };
@@ -73,7 +76,7 @@ const LUNA = new THREE.Color('#7d8fc4');
 const SUELO_NOCHE = new THREE.Color('#1c1f26');
 const ALTURA_LUZ = 0.4; // metros sobre el punto donde se hace clic
 
-export function snapshotInicial(p: Proyecto): Snapshot {
+export function snapshotInicial(p: Proyecto, calidad: Calidad = 'completa'): Snapshot {
   return {
     fase: 'cargando',
     rotulo: 'Cargando modelo',
@@ -84,7 +87,8 @@ export function snapshotInicial(p: Proyecto): Snapshot {
     vista: p.vistas[0]?.clave ?? 'orbita',
     vistas: p.vistas.filter(v => v.tipo !== 'camara_gltf').map(v => v.clave),
     capas: p.capas.filter(c => !c.base).map(c => ({ clave: c.clave, etiqueta: c.etiqueta, estado: 'pendiente', visible: true })),
-    sombras: true,
+    // En la versión ligera las sombras empiezan apagadas: dibujarlas cuesta casi otro cuadro completo.
+    sombras: calidad !== 'liviana',
     hora: p.hora_inicial,
     triangulos: null,
     noche: nivelNoche(p.hora_inicial),
@@ -140,8 +144,11 @@ export class MotorParque {
     proj: new THREE.Vector3(),
   };
 
+  private readonly liviana: boolean;
+
   constructor(private readonly o: OpcionesMotor) {
-    this.estado = snapshotInicial(o.proyecto);
+    this.liviana = o.calidad === 'liviana';
+    this.estado = snapshotInicial(o.proyecto, o.calidad);
     this.debug = {
       ready: false, error: null, status: 'loading', cameraMode: this.estado.vista,
       render: { active: false, frames: 0, triangles: null }, layers: {}, complete: undefined,
@@ -193,13 +200,21 @@ export class MotorParque {
 
   async iniciar() {
     try {
-      this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, alpha: false });
+      const dpr = window.devicePixelRatio || 1;
+      this.renderer = new THREE.WebGLRenderer({
+        canvas: this.canvas,
+        // En pantallas de alta densidad el suavizado casi no se nota y cuesta mucho en celulares.
+        antialias: !this.liviana || dpr < 2,
+        alpha: false,
+        powerPreference: 'high-performance',
+      });
     } catch (error) {
       this.fallar('No se pudo abrir el visor 3D', 'Comprueba que el navegador tenga WebGL y la aceleración gráfica activados.', error);
       return;
     }
     const r = this.renderer;
-    r.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    // Menos píxeles por dibujar en la versión ligera (la diferencia en un celular apenas se ve).
+    r.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.liviana ? 1.25 : 1.5));
     r.outputColorSpace = THREE.SRGBColorSpace;
     r.toneMapping = THREE.AgXToneMapping;
     r.toneMappingExposure = 1;
@@ -226,7 +241,7 @@ export class MotorParque {
       this.programarAjusteSombra();
     });
 
-    this.sun.castShadow = true;
+    this.sun.castShadow = this.estado.sombras;
     this.sun.shadow.autoUpdate = false;
     this.sun.shadow.mapSize.setScalar(matchMedia('(pointer: coarse)').matches ? 1024 : 2048);
     Object.assign(this.sun.shadow.camera, { left: -255, right: 255, top: 245, bottom: -245, near: 10, far: 620 });
@@ -280,7 +295,8 @@ export class MotorParque {
     const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
     try {
       let ultimo = -1;
-      const gltf = await loader.loadAsync(base.url, ev => {
+      this.debug.calidad = this.liviana ? 'liviana' : 'completa';
+      const gltf = await loader.loadAsync(urlCapa(base, this.liviana ? 'liviana' : 'completa'), ev => {
         if (this.destruido || this.estado.fase === 'error' || !ev.lengthComputable || !ev.total) return;
         const p = Math.min(100, Math.floor((100 * ev.loaded) / ev.total));
         if (p === ultimo) return;
@@ -352,7 +368,7 @@ export class MotorParque {
       layers[capa.clave] = 'loading';
       this.actualizarCapa(capa.clave, { estado: 'cargando' }, `Agregando ${capa.etiqueta.toLowerCase()} · ${i + 1}/${capas.length}`);
       try {
-        const gltf = await loader.loadAsync(capa.url);
+        const gltf = await loader.loadAsync(urlCapa(capa, this.liviana ? 'liviana' : 'completa'));
         if (this.destruido) return;
         gltf.scene.name = `capa-${capa.clave}`;
         pivot.add(gltf.scene);
@@ -411,6 +427,7 @@ export class MotorParque {
     this.debug.shadowReady = Boolean(this.sun.castShadow && this.sun.shadow.map);
     if (this.captura) this.debug.image = this.canvas.toDataURL('image/jpeg', 0.9);
     this.debug.render.frames += 1;
+    this.debug.calls = this.renderer.info.render.calls;
     const triangulos = this.renderer.info.render.triangles;
     if (this.debug.render.triangles !== triangulos) {
       this.debug.render.triangles = triangulos;
@@ -839,6 +856,8 @@ export class MotorParque {
         padre = padre.parent;
       }
       mesh.castShadow = !denso && !SIN_SOMBRA.test(mesh.name.toLowerCase());
+      // Ligera: las copias repetidas (plantas, piedras) no proyectan sombra; es lo que más cuesta.
+      if (this.liviana && (mesh as THREE.InstancedMesh).isInstancedMesh) mesh.castShadow = false;
       if (!mesh.geometry.hasAttribute('uv')) return;
       for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
         const m = mat as THREE.MeshStandardMaterial;

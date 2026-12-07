@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Proyecto } from '../api';
+import { formatoMB, type Proyecto } from '../api';
+import { calidadInicial, guardarCalidad, tieneLiviana, type Calidad } from './calidad';
 import EditorLuces from './EditorLuces';
 import Gizmo from './Gizmo';
 import {
@@ -41,15 +42,19 @@ export default function Visor({ proyecto }: { proyecto: Proyecto }) {
   const escenario = useRef<HTMLDivElement>(null);
   const ejes = useRef<(SVGGElement | null)[]>([]);
   const motorRef = useRef<MotorParque | null>(null);
-  const [estado, setEstado] = useState<Snapshot>(() => snapshotInicial(proyecto));
+  const [calidad, setCalidad] = useState<Calidad>(() => calidadInicial(proyecto));
+  const [estado, setEstado] = useState<Snapshot>(() => snapshotInicial(proyecto, calidad));
   const motor = useCallback(() => motorRef.current, []);
+  const conLiviana = tieneLiviana(proyecto);
   const [sincronizar, setSincronizar] = useState(true);
   const maqueta = useMaqueta(proyecto.slug, estado.luces, estado.noche, sincronizar);
 
   useEffect(() => {
+    setEstado(snapshotInicial(proyecto, calidad));
     const m = new MotorParque({
       escenario: escenario.current!,
       proyecto,
+      calidad,
       alCambiar: setEstado,
       ejes: () => ejes.current,
     });
@@ -59,7 +64,14 @@ export default function Visor({ proyecto }: { proyecto: Proyecto }) {
       m.destruir();
       motorRef.current = null;
     };
-  }, [proyecto]);
+  }, [proyecto, calidad]);
+
+  /** Cambiar de calidad vuelve a abrir el modelo con la otra versión (y se recuerda para la próxima vez). */
+  const elegirCalidad = (nueva: Calidad) => {
+    if (nueva === calidad) return;
+    guardarCalidad(nueva);
+    setCalidad(nueva);
+  };
 
   const listo = estado.fase === 'listo' || estado.fase === 'completo';
   const m = () => motorRef.current;
@@ -88,6 +100,11 @@ export default function Visor({ proyecto }: { proyecto: Proyecto }) {
               <p>{estado.detalle}</p>
               {estado.fase === 'cargando' && (
                 <progress max={100} value={estado.progreso ?? undefined} aria-label="Progreso de descarga" />
+              )}
+              {estado.fase === 'cargando' && conLiviana && calidad === 'completa' && (
+                <button type="button" className="enlace-aviso" onClick={() => elegirCalidad('liviana')}>
+                  ¿Va lento? Abrir la versión ligera ({formatoMB(proyecto.bytes_liviano ?? 0)})
+                </button>
               )}
               {estado.fase === 'error' && (
                 <button className="retry" type="button" onClick={() => location.reload()}>Reintentar</button>
@@ -152,6 +169,19 @@ export default function Visor({ proyecto }: { proyecto: Proyecto }) {
               Sombras
             </label>
           </div>
+          {conLiviana && (
+            <div className="campo-caja">
+              <span id="titulo-calidad">Calidad del modelo</span>
+              <div className="segmentado segmentado-calidad" role="group" aria-labelledby="titulo-calidad">
+                <button type="button" aria-pressed={calidad === 'liviana'} onClick={() => elegirCalidad('liviana')}>
+                  Ligera <small>{formatoMB(proyecto.bytes_liviano ?? 0)}</small>
+                </button>
+                <button type="button" aria-pressed={calidad === 'completa'} onClick={() => elegirCalidad('completa')}>
+                  Completa <small>{formatoMB(proyecto.bytes)}</small>
+                </button>
+              </div>
+            </div>
+          )}
         </fieldset>
 
         {/* ── Luces y maqueta ── */}

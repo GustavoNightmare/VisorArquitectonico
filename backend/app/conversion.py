@@ -19,6 +19,9 @@ from .models import Capa, Proyecto, Vista
 
 SCRIPT = Path(__file__).resolve().parents[1] / "conversion" / "convertir_web.py"
 OPTIMIZADOR = Path(__file__).resolve().parents[1] / "conversion" / "optimizar" / "optimizar.mjs"
+ALIGERADOR = Path(__file__).resolve().parents[1] / "conversion" / "optimizar" / "aligerar.mjs"
+# Prefijo de los trabajos de la cola que solo generan la versión liviana (sin volver a abrir Blender).
+TRABAJO_LIVIANA = "liviana:"
 # Carpeta (dentro de subidas/<slug>/) con texturas agregadas después de la subida original.
 TEXTURAS_EXTRA = "texturas_extra"
 VISTAS_BASE = [
@@ -28,11 +31,19 @@ VISTAS_BASE = [
 ]
 LIMITE_SEGUNDOS = 6 * 3600
 LIMITE_OPTIMIZAR = 30 * 60  # por capa
+LIMITE_ALIGERAR = 60 * 60  # todo el proyecto
 
 # (blend, salida, carpetas_busqueda, al_progreso, log) -> None. Debe dejar manifiesto.json en salida.
 Ejecutor = Callable[[Path, Path, list[Path], Callable[[str], None], Path], None]
 # (glb, al_progreso_texto, log) -> None. Reemplaza el GLB por su versión optimizada (o lo deja igual).
 Optimizador = Callable[[Path, Path], None]
+# (glbs completos, log) -> None. Crea al lado de cada uno su versión liviana (ver nombre_liviana).
+Aligerador = Callable[[list[Path], Path], None]
+
+
+def nombre_liviana(archivo: str) -> str:
+    """capa-00.glb -> capa-00.liviana.glb (versión para celulares)."""
+    return f"{archivo[:-4]}.liviana.glb" if archivo.lower().endswith(".glb") else f"{archivo}.liviana.glb"
 
 
 class ErrorConversion(Exception):
@@ -123,6 +134,32 @@ def optimizar_con_node(glb: Path, log_path: Path) -> None:
             tmp.unlink(missing_ok=True)
 
 
+def aligerar_con_node(glbs: list[Path], log_path: Path) -> None:
+    """Versión liviana del proyecto completo (ver aligerar.mjs). Todo o nada: si algo falla no queda ninguna."""
+    node = shutil.which("node")
+    if not glbs or not node or not ALIGERADOR.is_file() or not (ALIGERADOR.parent / "node_modules").is_dir():
+        return
+    temporales = [g.with_name(f".tmp-{nombre_liviana(g.name)}") for g in glbs]
+    args = [str(x) for par in zip(glbs, temporales) for x in par]
+    with open(log_path, "a", encoding="utf-8") as log:
+        log.write(f"ALIGERAR {len(glbs)} capas\n")
+        log.flush()
+        try:
+            res = subprocess.run(
+                [node, "--max-old-space-size=6000", str(ALIGERADOR), *args],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=LIMITE_ALIGERAR,
+            )
+            log.write(res.stdout[-6000:])
+            if res.returncode == 0 and all(t.is_file() and t.stat().st_size > 0 for t in temporales):
+                for g, t in zip(glbs, temporales):
+                    t.replace(g.with_name(nombre_liviana(g.name)))
+        except (subprocess.TimeoutExpired, OSError) as e:
+            log.write(f"ALIGERAR falló: {e}\n")
+        finally:
+            for t in temporales:
+                t.unlink(missing_ok=True)
+
+
 class ColaConversion:
     def __init__(
         self,
@@ -131,11 +168,13 @@ class ColaConversion:
         ejecutor: Ejecutor | None = None,
         sincronica: bool = False,
         optimizador: Optimizador | None = None,
+        aligerador: Aligerador | None = None,
     ):
         self.ajustes = ajustes
         self.motor = motor
         # Con Blender real se optimiza con node; con ejecutores de prueba, solo si se pasa uno.
         self.optimizador = optimizador or (None if ejecutor else optimizar_con_node)
+        self.aligerador = aligerador or (None if ejecutor else aligerar_con_node)
         self.ejecutor = ejecutor or ejecutar_blender(ajustes)
         self.sincronica = sincronica
         self.cola: queue.Queue[str] = queue.Queue()
@@ -144,8 +183,20 @@ class ColaConversion:
     def iniciar(self) -> None:
         """Reanuda conversiones interrumpidas por un reinicio del servidor."""
         with Session(self.motor) as s:
-            for p in s.exec(select(Proyecto).where(Proyecto.estado == "procesando")).all():
-                self.encolar(p.slug)
+            # VISOR_NO_REANUDAR=1: copia de prueba que comparte datos con el servidor principal;
+            # las conversiones pendientes las retoma solo el principal.
+            if not os.environ.get("VISOR_NO_REANUDAR"):
+                for p in s.exec(select(Proyecto).where(Proyecto.estado == "procesando")).all():
+                    self.encolar(p.slug)
+            # Proyectos convertidos antes de que existiera la versión liviana: se genera en segundo plano.
+            if self.aligerador:
+                for p in s.exec(select(Proyecto).where(Proyecto.estado == "listo")).all():
+                    if p.capas and not self.tiene_liviana(p):
+                        self.encolar(TRABAJO_LIVIANA + p.slug)
+
+    def tiene_liviana(self, p: Proyecto) -> bool:
+        carpeta = self.ajustes.proyectos / p.slug
+        return all((carpeta / nombre_liviana(c.archivo)).is_file() for c in p.capas)
 
     def encolar(self, slug: str) -> None:
         if self.sincronica:
@@ -173,7 +224,23 @@ class ColaConversion:
                 s.add(p)
                 s.commit()
 
+    def procesar_liviana(self, slug: str) -> None:
+        """Solo la versión liviana de un proyecto ya convertido; el proyecto sigue visible mientras tanto."""
+        with Session(self.motor) as s:
+            p = s.exec(select(Proyecto).where(Proyecto.slug == slug)).first()
+            if not p or p.estado != "listo" or not self.aligerador:
+                return
+            archivos = [c.archivo for c in p.capas]
+        salida = self.ajustes.proyectos / slug
+        log = self.ajustes.subidas / slug / "conversion.log"
+        if not log.parent.is_dir():
+            log = salida / "liviana.log"
+        self.aligerador([salida / a for a in archivos], log)
+
     def procesar(self, slug: str) -> None:
+        if slug.startswith(TRABAJO_LIVIANA):
+            self.procesar_liviana(slug[len(TRABAJO_LIVIANA):])
+            return
         subida = self.ajustes.subidas / slug
         salida = self.ajustes.proyectos / slug
         inicio = time.time()
@@ -203,6 +270,10 @@ class ColaConversion:
                 for i, c in enumerate(capas):
                     self._actualizar(slug, mensaje=f"Optimizando para web {i + 1}/{len(capas)} {c['etiqueta']}")
                     self.optimizador(salida / c["archivo"], subida / "conversion.log")
+            if self.aligerador:
+                capas = json.loads((salida / "manifiesto.json").read_text(encoding="utf-8")).get("capas", [])
+                self._actualizar(slug, mensaje="Preparando la versión liviana para celulares…")
+                self.aligerador([salida / c["archivo"] for c in capas], subida / "conversion.log")
             self._registrar(slug, salida, blend.name, time.time() - inicio)
         except Exception as error:  # noqa: BLE001
             self._actualizar(slug, estado="error", mensaje=str(error)[:500] or error.__class__.__name__)

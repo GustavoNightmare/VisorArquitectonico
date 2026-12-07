@@ -191,6 +191,11 @@ button:disabled{opacity:.55;cursor:default}
 .boton-icono svg{width:18px;height:18px}
 .campo-caja{display:grid;gap:4px}
 .campo-caja span{font-size:.8rem;color:var(--muted)}
+.segmentado-calidad{display:flex}
+.segmentado-calidad button{flex:1;justify-content:center}
+.segmentado-calidad small{font-weight:400;font-size:.78rem;opacity:.8;font-variant-numeric:tabular-nums}
+.enlace-aviso{margin-top:12px;min-height:40px;padding:0 12px;border:1px solid var(--ok-borde);border-radius:4px;background:var(--ok-suave);color:var(--forest);font-weight:600;font-size:.88rem}
+.enlace-aviso:hover{border-color:var(--forest)}
 .campo-caja select{min-height:40px;width:100%;padding:0 8px;border:1px solid var(--line);border-radius:4px;background:#fff;font:inherit;font-weight:600;color:var(--ink)}
 
 /* Hora: la pista muestra noche · amanecer · día · atardecer · noche (0 h a 24 h). */
