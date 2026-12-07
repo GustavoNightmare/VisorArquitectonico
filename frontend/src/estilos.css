@@ -115,13 +115,21 @@ button:disabled{opacity:.55;cursor:default}
 .maqueta[data-conectada=si]{color:var(--ink);border-style:solid;border-color:#7fa784;background:#eef5ea}
 .maqueta[data-conectada=si]::before{background:#2f9a45;box-shadow:0 0 0 3px #2f9a4533}
 /* Editor de luces */
-.panel-luces{position:absolute;top:.85rem;right:.85rem;bottom:.85rem;z-index:3;display:flex;flex-direction:column;gap:.55rem;width:min(20rem,calc(100% - 1.7rem));padding:.75rem;overflow:auto;background:var(--white);border:1px solid #9fae9f;box-shadow:0 6px 24px #1d2b2233}
-.panel-luces header{display:flex;align-items:center;justify-content:space-between}
-.panel-luces h2{font:400 1.35rem/1.1 Georgia,serif;margin:0}
-.panel-luces .cerrar{font-size:1.4rem;padding:0;border:0;background:none}
-.panel-luces .ayuda,.panel-luces .vacio{margin:0;color:var(--muted);font-size:.88rem;line-height:1.35}
-.lista-luces{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.2rem;max-height:11rem;overflow:auto}
-.lista-luces button{display:flex;align-items:center;gap:.5rem;width:100%;min-height:36px;text-align:left;font-weight:600}
+.panel-luces{position:absolute;top:.85rem;right:.85rem;z-index:3;display:flex;flex-direction:column;gap:.5rem;width:min(21rem,calc(100% - 1.7rem));max-height:calc(100% - 1.7rem);padding:.7rem;box-sizing:border-box;background:var(--white);border:1px solid #9fae9f;box-shadow:0 6px 24px #1d2b2233}
+.panel-luces header{display:flex;align-items:center;gap:.3rem}
+.panel-luces h2{font:400 1.3rem/1.1 Georgia,serif;margin:0;flex:1}
+.panel-luces h2 small{font:600 .8rem/1 system-ui,sans-serif;color:var(--muted)}
+.panel-luces .icono{min-height:36px;min-width:36px;padding:.2rem .5rem;font-size:.85rem}
+.panel-luces header .icono:last-child{font-size:1.3rem}
+.barra-luces{display:grid;grid-template-columns:1fr auto;gap:.4rem}
+.barra-luces .agregar{font-size:.9rem;border-color:#b5651d;color:#7a3e0b;background:#fff6ea}
+.barra-luces .agregar[aria-pressed=true]{color:#fff;background:#b5651d;border-color:#b5651d}
+.cuerpo-luces{display:flex;flex-direction:column;gap:.5rem;overflow:auto;min-height:0;flex:1}
+.panel-luces .ayuda,.panel-luces .vacio{margin:0;color:var(--muted);font-size:.85rem;line-height:1.35}
+.lista-luces{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.2rem;max-height:12rem;overflow:auto;flex:none}
+.lista-luces li{display:flex;gap:.2rem}
+.lista-luces .elegir{display:flex;align-items:center;gap:.5rem;flex:1;min-width:0;min-height:38px;text-align:left;font-weight:600}
+.lista-luces .quitar{min-width:38px;min-height:38px;padding:0;font-size:1.15rem;color:#9b2f1f}
 .lista-luces .muestra{width:.8rem;height:.8rem;border-radius:50%;border:1px solid #0003;flex:none}
 .lista-luces .nombre{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lista-luces .canal{font:.72rem/1 'Courier New',monospace;padding:.15rem .3rem;border:1px solid currentColor;border-radius:2px}
@@ -137,8 +145,15 @@ button:disabled{opacity:.55;cursor:default}
 .luz-form .acciones-luz{grid-template-columns:auto auto auto}
 .luz-form .acciones-luz button{min-height:36px;font-size:.82rem}
 button.peligro{color:#9b2f1f;border-color:#d7a79c}
-.panel-luces footer{margin-top:auto;display:flex;flex-direction:column;gap:.35rem}
-.panel-luces footer .principal{width:100%}
+/* En el celular el editor es una hoja abajo: deja libre la parte de arriba del modelo para tocar. */
+@media (max-width:48rem){
+  .panel-luces{top:auto;left:.4rem;right:.4rem;bottom:.4rem;width:auto;max-height:48%;padding:.55rem;gap:.4rem}
+  .panel-luces h2{font-size:1.1rem}
+  .lista-luces{max-height:7.5rem}
+  .luz-form{padding:.45rem}
+  .luz-form .fila{gap:.3rem}
+}
+.panel-luces[data-plegado=true]{max-height:none}
 .aviso-mini{margin:0;font-size:.82rem}
 .aviso-mini.error{color:#9b2f1f}
 .aviso-mini.ok{color:#2f6b3a}

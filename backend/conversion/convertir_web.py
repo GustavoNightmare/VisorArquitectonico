@@ -241,6 +241,115 @@ grupos = [grupos[i] for i in orden]
 log("GRUPOS", len(grupos), "base:", grupos[0][0])
 
 # ─────────────── 4. Exportar cada capa aislada ───────────────
+
+
+def acelerar_exportador_gltf() -> bool:
+    """Evita un recorrido cuadrático del exportador glTF de Blender.
+
+    Al buscar las instancias de Geometry Nodes, el exportador recorre TODAS las instancias de la
+    escena por cada objeto (objetos × instancias). Con miles de objetos son horas. Aquí se agrupan
+    las instancias por objeto una sola vez por escena y se entrega la misma información.
+    Solo cambia ese bucle; si el código del exportador no coincide, no se toca nada.
+    """
+    import inspect
+    import textwrap
+    from types import SimpleNamespace
+
+    try:
+        from io_scene_gltf2.blender.exp import tree
+    except ImportError:
+        return False
+    funcion = tree.VExportTree.recursive_node_traverse
+    try:
+        fuente = textwrap.dedent(inspect.getsource(funcion))
+    except (OSError, TypeError):
+        return False
+    lineas = [l for l in fuente.splitlines() if "for inst in depsgraph.object_instances" in l]
+    if len(lineas) != 1:
+        return False
+    sangria = lineas[0][: len(lineas[0]) - len(lineas[0].lstrip())]
+    viejo = f"{sangria}for inst in depsgraph.object_instances:  # use only as iterator\n{sangria}    if inst.parent == eval:"
+    if viejo not in fuente:
+        return False
+    nuevo = f"{sangria}for inst in __visor_instancias(blender_object):\n{sangria}    if True:"
+    cache: dict = {"escena": None, "por_padre": {}}
+
+    def instancias(obj):
+        escena = bpy.context.scene.name
+        if cache["escena"] != escena:
+            por_padre: dict = {}
+            dg = bpy.context.evaluated_depsgraph_get()
+            for inst in dg.object_instances:  # los elementos solo valen durante la iteración: se copian
+                if not inst.is_instance or inst.parent is None:
+                    continue
+                padre = inst.parent.original
+                por_padre.setdefault((padre.name, padre.library), []).append(SimpleNamespace(
+                    is_instance=True,
+                    object=SimpleNamespace(data=inst.object.data),
+                    matrix_world=inst.matrix_world.copy(),
+                ))
+            cache["escena"], cache["por_padre"] = escena, por_padre
+        return cache["por_padre"].get((obj.name, obj.library), ())
+
+    espacio = dict(tree.__dict__)
+    espacio["__visor_instancias"] = instancias
+    exec(compile(fuente.replace(viejo, nuevo), tree.__file__, "exec"), espacio)
+    tree.VExportTree.recursive_node_traverse = espacio["recursive_node_traverse"]
+    return True
+
+
+# lista -> [lista, {elemento: índice}, cuántos elementos ya están indexados]
+_UNICOS: dict[int, list] = {}
+
+
+def acelerar_listas_gltf() -> bool:
+    """El exportador agrega cada nodo/malla/accessor a su lista con `if obj in lista` (cuadrático).
+
+    Se reemplaza por un índice con diccionario. Mismo resultado: los objetos del exportador
+    comparan por identidad, y los que definen __eq__ (BinaryData, ImageData) también definen __hash__.
+    """
+    try:
+        from io_scene_gltf2.blender.exp import exporter
+    except ImportError:
+        return False
+    nombre = "_GlTF2Exporter__append_unique_and_get_index"
+    if not hasattr(exporter.GlTF2Exporter, nombre):
+        return False
+
+    def unico(target: list, obj):
+        try:
+            hash(obj)
+        except TypeError:
+            if obj in target:
+                return target.index(obj)
+            target.append(obj)
+            return len(target) - 1
+        ent = _UNICOS.get(id(target))
+        if ent is None or ent[0] is not target or len(target) < ent[2]:
+            ent = [target, {}, 0]
+            _UNICOS[id(target)] = ent
+        mapa = ent[1]
+        for i in range(ent[2], len(target)):  # elementos agregados por otro camino
+            try:
+                mapa.setdefault(target[i], i)
+            except TypeError:
+                pass
+        ent[2] = len(target)
+        i = mapa.get(obj)
+        if i is not None:
+            return i
+        indice = len(target)
+        target.append(obj)
+        mapa[obj] = indice
+        ent[2] = indice + 1
+        return indice
+
+    setattr(exporter.GlTF2Exporter, nombre, staticmethod(unico))
+    return True
+
+
+log("EXPORTADOR acelerado" if acelerar_exportador_gltf() else "EXPORTADOR sin cambios (versión distinta de Blender)")
+log("LISTAS aceleradas" if acelerar_listas_gltf() else "LISTAS sin cambios (versión distinta de Blender)")
 props_gltf = set(bpy.ops.export_scene.gltf.get_rna_type().properties.keys())
 capas = []
 for i, (nombre, objs) in enumerate(grupos):
@@ -274,13 +383,16 @@ for i, (nombre, objs) in enumerate(grupos):
                 "export_extras": True,
                 "export_animations": False,
                 "export_current_frame": True,
-                "export_gpu_instances": True,
+                # Las instancias GPU las arma el optimizador (glTF-Transform `instance`) en segundos;
+                # el paso equivalente de Blender es cuadrático y con miles de objetos tarda horas.
+                "export_gpu_instances": False,
                 "export_gn_mesh": True,
                 "export_image_format": "AUTO",
             }
             bpy.ops.export_scene.gltf(**{k: v for k, v in opciones.items() if k in props_gltf})
     finally:
         bpy.data.scenes.remove(tmp)
+        _UNICOS.clear()  # no retener los datos de la capa anterior
     capas.append({
         "clave": f"capa-{i:02d}",
         "etiqueta": nombre,

@@ -36,8 +36,8 @@ export interface Snapshot {
   /** Modo edición de luces: clic en el modelo para poner un farol. */
   edicion: boolean;
   seleccionada: string | null;
-  /** 'mover': el próximo clic en el modelo mueve la luz seleccionada. */
-  colocando: 'mover' | null;
+  /** 'agregar': cada toque en el modelo pone una luz. 'mover': el próximo toque mueve la seleccionada. */
+  colocando: 'agregar' | 'mover' | null;
   lucesCambiadas: boolean;
 }
 
@@ -123,6 +123,8 @@ export class MotorParque {
   private readonly limpiezas: (() => void)[] = [];
   private readonly luces = new GestorLuces();
   private pivot?: THREE.Group;
+  /** Altura del piso del modelo (coordenadas del GLB): se usa si el toque no da contra nada. */
+  private sueloY = 0;
   private readonly raycaster = new THREE.Raycaster();
   private toque: { x: number; y: number; t: number } | null = null;
   private estado: Snapshot;
@@ -289,6 +291,7 @@ export class MotorParque {
       const bounds = new THREE.Box3().setFromObject(gltf.scene);
       if (bounds.isEmpty()) throw new Error('El modelo no tiene geometría visible');
       bounds.getSize(this.extent).multiplyScalar(0.5);
+      this.sueloY = bounds.min.y;
       this.radius = this.extent.length();
       if (!Number.isFinite(this.radius) || this.radius <= 0) throw new Error('Los límites del modelo no son válidos');
 
@@ -672,14 +675,22 @@ export class MotorParque {
     this.luces.setEdicion(activa);
     if (!activa) this.luces.seleccionar(null);
     this.canvas.style.cursor = activa ? 'crosshair' : '';
-    this.emitir({ edicion: activa, colocando: null, seleccionada: activa ? this.estado.seleccionada : null });
+    // Al abrir el editor sin luces, se empieza directamente en modo agregar.
+    const colocando = activa && this.luces.lista.length === 0 ? 'agregar' : null;
+    this.emitir({ edicion: activa, colocando, seleccionada: activa ? this.estado.seleccionada : null });
     this.pedirRender();
   }
 
   seleccionarLuz(id: string | null) {
     this.luces.seleccionar(id);
-    this.emitir({ seleccionada: id, colocando: null });
+    this.emitir({ seleccionada: id, colocando: this.estado.colocando === 'agregar' ? 'agregar' : null });
     this.pedirRender();
+  }
+
+  /** Activa o desactiva el modo «agregar luces» (cada toque en el modelo pone una). */
+  modoAgregar(activo?: boolean) {
+    const nuevo = activo ?? this.estado.colocando !== 'agregar';
+    this.emitir({ colocando: nuevo ? 'agregar' : null });
   }
 
   actualizarLuz(id: string, cambios: Partial<Luz>) {
@@ -689,12 +700,19 @@ export class MotorParque {
 
   eliminarLuz(id: string) {
     this.luces.eliminar(id);
-    this.emitirLuces({ seleccionada: this.estado.seleccionada === id ? null : this.estado.seleccionada, colocando: null });
+    const colocando = this.estado.colocando === 'agregar' ? 'agregar' : null;
+    this.emitirLuces({ seleccionada: this.estado.seleccionada === id ? null : this.estado.seleccionada, colocando });
+  }
+
+  /** Borra todas las luces (hay que guardar para que quede en el servidor). */
+  eliminarTodas() {
+    for (const l of this.luces.lista) this.luces.eliminar(l.id);
+    this.emitirLuces({ seleccionada: null });
   }
 
   /** El próximo clic sobre el modelo mueve la luz seleccionada. */
   moverLuz() {
-    if (this.estado.seleccionada) this.emitir({ colocando: this.estado.colocando ? null : 'mover' });
+    if (this.estado.seleccionada) this.emitir({ colocando: this.estado.colocando === 'mover' ? null : 'mover' });
   }
 
   /** Después de guardar en el servidor. */
@@ -723,20 +741,31 @@ export class MotorParque {
     const rect = this.canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(((x - rect.left) / rect.width) * 2 - 1, -((y - rect.top) / rect.height) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
-    if (this.estado.colocando !== 'mover') {
+    const modo = this.estado.colocando;
+    if (modo !== 'mover') {
       const agarre = this.raycaster.intersectObjects(this.luces.objetosSeleccionables(), false)[0];
       if (agarre) {
         this.seleccionarLuz(agarre.object.userData.luzId as string);
         return;
       }
     }
+    // Sin modo activo, un toque solo selecciona (así arrastrar o tocar sin querer no crea luces).
+    if (!modo) return;
     const objetivos = this.pivot.children.filter(o => o !== this.luces.grupo && o.visible);
     const golpe = this.raycaster.intersectObjects(objetivos, true).find(i => {
       for (let o: THREE.Object3D | null = i.object; o; o = o.parent) if (!o.visible) return false;
       return (i.object as THREE.Mesh).isMesh;
     });
-    if (!golpe) return;
-    const p = this.pivot.worldToLocal(golpe.point.clone());
+    let p: THREE.Vector3;
+    if (golpe) {
+      p = this.pivot.worldToLocal(golpe.point.clone());
+    } else {
+      // No dio contra el modelo (cielo, hueco): se usa el plano del piso.
+      const plano = new THREE.Plane(Y, -(this.sueloY + this.pivot.position.y));
+      const punto = this.raycaster.ray.intersectPlane(plano, new THREE.Vector3());
+      if (!punto || punto.distanceTo(this.camera.position) > this.camera.far) return;
+      p = this.pivot.worldToLocal(punto);
+    }
     p.y += ALTURA_LUZ;
     const posicion = p.toArray().map(v => Math.round(v * 1000) / 1000) as [number, number, number];
     const sel = this.estado.seleccionada;
@@ -745,9 +774,12 @@ export class MotorParque {
       this.emitirLuces({ colocando: null });
       return;
     }
+    const usados = new Set(this.luces.lista.map(l => l.nombre));
+    let n = this.luces.lista.length + 1;
+    while (usados.has(`Farol ${n}`)) n += 1;
     const luz: Luz = {
       id: nuevaId(),
-      nombre: `Farol ${this.luces.lista.length + 1}`,
+      nombre: `Farol ${n}`,
       posicion,
       color: '#ffcf8a',
       intensidad: 60,
