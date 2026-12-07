@@ -70,10 +70,10 @@ class Maqueta:
             self.proyecto = estado.proyecto
             self.actualizado = time.time()
 
-    def latido(self, ip: str | None, firmware: str, canales: int, rssi: int | None) -> dict:
+    def latido(self, ip: str | None, firmware: str, canales: int, rssi: int | None, pines: list[int] | None = None) -> dict:
         with self._lock:
             self.ultima_vez = time.time()
-            self.dispositivo = {"ip": ip, "firmware": firmware[:40], "canales": canales, "rssi": rssi}
+            self.dispositivo = {"ip": ip, "firmware": firmware[:40], "canales": canales, "rssi": rssi, "pines": pines}
             n = max(1, min(CANALES_MAX, canales))
             return {"noche": self.noche, "canales": self.brillos[:n], "intervalo_ms": 2000}
 
@@ -109,10 +109,19 @@ def crear_router(maqueta: Maqueta) -> APIRouter:
         firmware: str = Query(default="?", max_length=40),
         canales: int = Query(default=8, ge=1, le=CANALES_MAX),
         rssi: int | None = Query(default=None, ge=-150, le=0),
+        pines: str | None = Query(default=None, max_length=120, description="GPIO de cada canal, p. ej. 25,26,27"),
     ):
         if not hmac.compare_digest(x_maqueta_token.encode(), maqueta.token.encode()):
             raise HTTPException(401, "Token de la maqueta inválido")
         ip = request.headers.get("x-forwarded-for", request.client.host if request.client else None)
-        return maqueta.latido(ip.split(",")[0].strip() if ip else None, firmware, canales, rssi)
+        lista = None
+        if pines:
+            try:
+                lista = [int(x) for x in pines.split(",") if x.strip()][:CANALES_MAX]
+            except ValueError:
+                lista = None
+            if lista is not None and not all(0 <= x <= 48 for x in lista):
+                lista = None
+        return maqueta.latido(ip.split(",")[0].strip() if ip else None, firmware, canales, rssi, lista)
 
     return r

@@ -5,7 +5,7 @@
 
   Cómo funciona:
     - La ESP32 se conecta al Wi-Fi y cada ~2 s pregunta al servidor:
-        GET  <SERVIDOR_URL>/api/maqueta/dispositivo?firmware=..&canales=N&rssi=..
+        GET  <SERVIDOR_URL>/api/maqueta/dispositivo?firmware=..&canales=N&rssi=..&pines=25,26,..
         cabecera  X-Maqueta-Token: <token>
       y recibe  {"noche": true, "canales": [80, 0, 60, ...], "intervalo_ms": 2000}
     - Cada canal es un pin con PWM (0–100 %), con transición suave y corrección gamma.
@@ -32,7 +32,7 @@
 #error "Falta config.h: copia config.example.h como config.h y completa tus datos."
 #endif
 
-#define FIRMWARE_VERSION "1.0.0"
+#define FIRMWARE_VERSION "1.1.0"
 
 static const int NUM_CANALES = sizeof(PINES_CANALES) / sizeof(PINES_CANALES[0]);
 static const int PWM_FREQ = 5000;   // Hz: sin parpadeo visible
@@ -104,7 +104,9 @@ void conectarWifi() {
 
 bool consultarServidor() {
   String url = String(SERVIDOR_URL) + "/api/maqueta/dispositivo?firmware=" FIRMWARE_VERSION
-               "&canales=" + String(NUM_CANALES) + "&rssi=" + String(WiFi.RSSI());
+               "&canales=" + String(NUM_CANALES) + "&rssi=" + String(WiFi.RSSI()) + "&pines=";
+  // Los GPIO de cada canal, para que el visor muestre «GPIO 25» en vez de «canal 0».
+  for (int i = 0; i < NUM_CANALES; i++) url += String(PINES_CANALES[i]) + (i + 1 < NUM_CANALES ? "," : "");
   HTTPClient http;
   WiFiClient cliente;
   WiFiClientSecure clienteSeguro;

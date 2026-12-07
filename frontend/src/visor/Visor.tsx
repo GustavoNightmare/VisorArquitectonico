@@ -7,6 +7,7 @@ import {
   IconoMenos, IconoSol,
 } from './iconos';
 import { MotorParque, snapshotInicial, type EstadoCapa, type Snapshot } from './motor';
+import { PINES_DEFECTO } from './luces';
 import { etiquetaHora } from './sol';
 import { useMaqueta } from './useMaqueta';
 
@@ -79,7 +80,7 @@ export default function Visor({ proyecto }: { proyecto: Proyecto }) {
         <p className="plate caps" data-state={estado.fase === 'error' ? 'error' : estado.fase === 'cargando' ? 'loading' : estado.fase === 'listo' && estado.capas.some(c => c.estado === 'cargando') ? 'loading' : 'ready'} role="status">
           {estado.rotulo}
         </p>
-        {estado.edicion && listo && <EditorLuces slug={proyecto.slug} estado={estado} motor={motor} />}
+        {estado.edicion && listo && <EditorLuces slug={proyecto.slug} estado={estado} motor={motor} pines={maqueta?.dispositivo?.pines ?? PINES_DEFECTO} />}
         {(estado.fase === 'cargando' || estado.fase === 'error') && (
           <div className="overlay">
             <div className="notice">
@@ -170,7 +171,7 @@ export default function Visor({ proyecto }: { proyecto: Proyecto }) {
               <b>{conectada ? 'Maqueta conectada' : 'Maqueta desconectada'}</b>
               <small>
                 {conectada && disp
-                  ? `${disp.canales} canales${disp.rssi !== null ? ` · señal ${disp.rssi} dBm` : ''}`
+                  ? `${disp.pines?.length || disp.canales} salidas${disp.rssi !== null ? ` · señal ${disp.rssi} dBm` : ''}`
                   : 'La página funciona igual sin ella'}
               </small>
             </span>

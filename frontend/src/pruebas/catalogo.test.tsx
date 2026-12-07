@@ -91,7 +91,7 @@ describe('Subir proyecto', () => {
     responder([]);
     const subir = vi.spyOn(api, 'subirProyecto');
     pintar();
-    await userEvent.click(await screen.findByRole('button', { name: '+ Subir proyecto' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Subir proyecto' }));
     await userEvent.click(screen.getByRole('button', { name: 'Subir y convertir' }));
     expect(screen.getByRole('alert')).toHaveTextContent('Escribe un nombre');
     await userEvent.type(screen.getByLabelText('Nombre'), 'Casa');
@@ -112,7 +112,7 @@ describe('Subir proyecto', () => {
       return new Promise(r => { terminar = r; });
     });
     pintar();
-    await userEvent.click(await screen.findByRole('button', { name: '+ Subir proyecto' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Subir proyecto' }));
     await userEvent.type(screen.getByLabelText('Nombre'), 'Casa');
     await userEvent.upload(screen.getByLabelText('Archivo de Blender'), blend);
     await userEvent.upload(screen.getByLabelText(/Texturas y recursos/), texturas);
@@ -135,7 +135,7 @@ describe('Subir proyecto', () => {
     responder([]);
     vi.spyOn(api, 'subirProyecto').mockRejectedValue(new api.ErrorApi(400, 'El .zip no contiene ningún archivo .blend'));
     pintar();
-    await userEvent.click(await screen.findByRole('button', { name: '+ Subir proyecto' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Subir proyecto' }));
     await userEvent.type(screen.getByLabelText('Nombre'), 'Casa');
     await userEvent.upload(screen.getByLabelText('Archivo de Blender'), new File(['PK'], 'todo.zip'));
     await userEvent.click(screen.getByRole('button', { name: 'Subir y convertir' }));

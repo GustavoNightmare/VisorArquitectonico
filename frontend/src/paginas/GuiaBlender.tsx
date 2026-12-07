@@ -1,132 +1,106 @@
+import { IconoCerrar, IconoCheck, IconoMas } from '../visor/iconos';
+
 interface Props {
   alCerrar: () => void;
   alIrASubir: () => void;
 }
 
+const ANTES_DE_SUBIR = [
+  <>Materiales hechos con <b>Principled BSDF</b>.</>,
+  <>Materiales procedurales <b>horneados</b> a imágenes.</>,
+  <>Texturas <b>empaquetadas</b> en el .blend, o en un comprimido aparte.</>,
+  <>Colecciones con <b>nombres claros</b>: cada una será una capa.</>,
+  <>Cámaras visibles y con nombre: cada una será una vista.</>,
+];
+
+/** Guía de lectura: qué preparar en Blender y cómo subirlo. */
 export default function GuiaBlender({ alCerrar, alIrASubir }: Props) {
   return (
-    <section className="guia" aria-labelledby="titulo-guia">
-      <div className="guia-cabecera">
-        <div>
-          <p className="caps">Guía de preparación y subida</p>
-          <h2 id="titulo-guia">Cómo exportar desde Blender y subir proyectos</h2>
-        </div>
-        <button type="button" onClick={alCerrar}>Cerrar</button>
-      </div>
+    <section className="guia panel" aria-labelledby="titulo-guia">
+      <header className="panel-cabecera">
+        <h2 id="titulo-guia">Cómo preparar y subir un proyecto de Blender</h2>
+        <button type="button" className="boton-icono" aria-label="Cerrar guía" title="Cerrar" onClick={alCerrar}><IconoCerrar /></button>
+      </header>
 
       <p className="guia-resumen">
-        No necesitas exportar manualmente a GLB: el servidor recibe tu archivo <b>.blend</b> (o un <b>.zip</b>, <b>.rar</b> o <b>.7z</b>) y lo
-        convierte automáticamente a capas 3D optimizadas para la web. Para que salgan los colores, materiales y texturas
-        sin errores, sigue estos pasos antes de subir.
+        No hace falta exportar nada a mano: el servidor recibe tu archivo <b>.blend</b> (o un <b>.zip</b>, <b>.rar</b>
+        o <b>.7z</b> con él y sus texturas) y lo convierte en capas 3D optimizadas para la web. Revisa esto antes de
+        subir para que salgan bien los colores, materiales y texturas.
       </p>
 
-      <div className="guia-grid">
-        <article className="guia-bloque">
-          <h3>1. Materiales, colores y texturas</h3>
-          <ul>
-            <li>
-              <b>Usa Principled BSDF:</b> el visor usa estándar web glTF/PBR. Conecta <i>Base Color</i>,{' '}
-              <i>Roughness</i>, <i>Metallic</i> y <i>Normal</i> al nodo <b>Principled BSDF</b>.
-            </li>
-            <li>
-              <b>Materiales procedurales (nodos de ruido, mezclas, máscaras):</b> no se exportan solos a la web y
-              pueden verse grises u oscuros. Hornéalos (<b>Bake</b> en Cycles) a imágenes (Diffuse, Roughness, Normal) y
-              conéctalas como <i>Image Texture</i>.
-            </li>
-            <li>
-              <b>Empaqueta las texturas (opción más fácil):</b> en Blender ve a{' '}
-              <code>Archivo › Datos externos › Empaquetar recursos</code> (<i>File › External Data › Pack Resources</i>)
-              y guarda el <code>.blend</code>.
-            </li>
-            <li>
-              <b>Si no empaquetas:</b> comprime la carpeta de texturas en un <code>.zip</code> para subirla aparte, o
-              mete el <code>.blend</code> + texturas en un mismo <code>.zip</code>. El sistema las reenlaza por nombre.
-            </li>
-            <li>
-              <b>Cielo HDRI (opcional):</b> si el <i>World</i> tiene un <i>Environment Texture</i> con un archivo{' '}
-              <code>.hdr</code> (empaquetado o en el <code>.zip</code>), se usará como cielo e iluminación.
-            </li>
-          </ul>
-        </article>
-
-        <article className="guia-bloque">
-          <h3>2. Estructura del archivo en Blender</h3>
-          <ul>
-            <li>
-              <b>Colecciones = Capas:</b> cada colección principal del <i>Outliner</i> se convierte en una capa que se
-              puede mostrar u ocultar en el visor (máximo 12). Usa nombres claros: <code>Terreno</code>,{' '}
-              <code>Estructura</code>, <code>Vegetación</code>.
-            </li>
-            <li>
-              <b>Cámaras = Vistas:</b> cada cámara visible en la escena aparece en la lista <b>Cámaras de Blender</b>.
-              Ponles nombres descriptivos (ej. <code>Fachada</code>, <code>Sala</code>).
-            </li>
-            <li>
-              <b>Visibilidad:</b> solo se exportan objetos <b>visibles</b> (ícono de ojo activo) y{' '}
-              <b>renderizables</b> (ícono de cámara activo).
-            </li>
-            <li>
-              <b>Rendimiento en celular:</b> reduce polígonos en vegetación muy densa o mobiliario pesado para que el
-              recorrido sea fluido.
-            </li>
-          </ul>
-        </article>
-
-        <article className="guia-bloque">
-          <h3>3. Opciones de exportación glTF / GLB</h3>
-          <ul>
-            <li>
-              Si quieres probar o revisar cómo exporta Blender manualmente, ve a{' '}
-              <code>Archivo › Exportar › glTF 2.0 (.glb/.gltf)</code>.
-            </li>
-            <li>
-              <b>Formato:</b> <code>glTF Binary (.glb)</code> para incluir geometría y texturas en un solo archivo.
-            </li>
-            <li>
-              <b>Datos (Data › Mesh):</b> activa <b>Apply Modifiers</b>, <b>UVs</b> y <b>Normals</b> para conservar
-              formas y mapeo de texturas.
-            </li>
-            <li>
-              <b>Materiales:</b> deja <b>Materials › Export</b> activado y formato de imagen en <b>Automatic</b>.
-            </li>
-            <li>
-              <b>Importante:</b> para publicar en esta plataforma, sube siempre el <code>.blend</code> o{' '}
-              <code>.zip</code> en <i>+ Subir proyecto</i>; el servidor ejecuta esta exportación por colección.
-            </li>
-          </ul>
-        </article>
-
-        <article className="guia-bloque">
-          <h3>4. Paso a paso para subir un proyecto</h3>
-          <ol>
-            <li>Pulsa el botón <b>«+ Subir proyecto»</b> en el catálogo.</li>
-            <li>Escribe un <b>Nombre</b> y, si quieres, una <b>Descripción</b>.</li>
-            <li>
-              En <b>Archivo de Blender</b>, elige tu <code>.blend</code> (con texturas empaquetadas) o el{' '}
-              <code>.zip</code> completo.
-            </li>
-            <li>
-              Si las texturas están sueltas en otra carpeta, comprímela en <code>.zip</code> y adjúntala en{' '}
-              <b>Texturas y recursos</b>.
-            </li>
-            <li>
-              Pulsa <b>«Subir y convertir»</b>. Espera a que termine el estado <i>Convirtiendo</i> y luego pulsa{' '}
-              <b>«Abrir recorrido»</b>.
-            </li>
-          </ol>
-        </article>
+      <div className="guia-lista-previa">
+        <h3>Antes de subir</h3>
+        <ul>
+          {ANTES_DE_SUBIR.map((texto, i) => <li key={i}><IconoCheck /><span>{texto}</span></li>)}
+        </ul>
       </div>
 
-      <div className="guia-check">
-        <p className="caps">Checklist rápido antes de subir</p>
-        <p>
-          Materiales con <b>Principled BSDF</b> · Procedurales horneados · Recursos empaquetados (o en <code>.zip</code>) ·
-          Colecciones ordenadas · Cámaras visibles con nombre.
-        </p>
+      <div className="guia-secciones">
+        <section>
+          <h3>Materiales, colores y texturas</h3>
+          <ul>
+            <li>
+              <b>Principled BSDF:</b> el visor usa el estándar web glTF/PBR. Conecta <i>Base Color</i>, <i>Roughness</i>,{' '}
+              <i>Metallic</i> y <i>Normal</i> a ese nodo.
+            </li>
+            <li>
+              <b>Procedurales</b> (ruido, mezclas, máscaras): no pasan solos a la web y se ven grises u oscuros. Hornéalos
+              con <i>Bake</i> en Cycles a imágenes y conéctalas como <i>Image Texture</i>.
+            </li>
+            <li>
+              <b>Empaquetar (lo más fácil):</b> <span className="ruta-menu">Archivo › Datos externos › Empaquetar recursos</span> y
+              guarda el .blend.
+            </li>
+            <li>
+              <b>Sin empaquetar:</b> comprime la carpeta de texturas y súbela aparte, o mete el .blend y las texturas en un
+              mismo comprimido. Se reenlazan por nombre de archivo, aunque las rutas sean de otro computador.
+            </li>
+            <li>
+              <b>Cielo HDRI (opcional):</b> si el <i>World</i> usa un <i>Environment Texture</i> con un <code>.hdr</code>, se usa
+              como cielo e iluminación.
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h3>Cómo se organiza en el visor</h3>
+          <ul>
+            <li>
+              <b>Colecciones = capas:</b> cada colección principal del <i>Outliner</i> se puede mostrar u ocultar (hasta 12).
+              Usa nombres como <i>Terreno</i>, <i>Estructura</i>, <i>Vegetación</i>.
+            </li>
+            <li>
+              <b>Cámaras = vistas:</b> cada cámara visible aparece en <i>Cámaras de Blender</i>. Ponles nombres que se
+              entiendan, como <i>Fachada</i> o <i>Sala</i>.
+            </li>
+            <li>
+              <b>Visibilidad:</b> solo se exportan objetos visibles (ojo activo) y renderizables (cámara activa).
+            </li>
+            <li>
+              <b>Luces:</b> las luces puntuales de Blender aparecen en el modo noche; luego puedes moverlas o agregar más
+              desde <i>Editar luces</i>.
+            </li>
+            <li>
+              <b>Celulares:</b> si la vegetación o el mobiliario son muy densos, el recorrido va más lento en teléfonos.
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h3>Paso a paso para subir</h3>
+          <ol>
+            <li>Pulsa <b>Subir proyecto</b> en el catálogo.</li>
+            <li>Escribe un <b>nombre</b> y, si quieres, una descripción.</li>
+            <li>En <b>Archivo de Blender</b>, elige el .blend (con texturas empaquetadas) o el comprimido completo.</li>
+            <li>Si las texturas van aparte, ponlas en <b>Texturas y recursos</b>.</li>
+            <li>Pulsa <b>Subir y convertir</b>. Cuando la tarjeta diga <i>Listo</i>, ábrelo con <b>Abrir recorrido</b>.</li>
+            <li>Si faltó alguna textura, el proyecto te avisa y puedes subirla después sin repetir todo.</li>
+          </ol>
+        </section>
       </div>
 
       <div className="acciones">
-        <button type="button" className="principal" onClick={alIrASubir}>+ Subir proyecto ahora</button>
+        <button type="button" className="principal con-icono" onClick={alIrASubir}><IconoMas /> Subir un proyecto</button>
         <button type="button" onClick={alCerrar}>Cerrar guía</button>
       </div>
     </section>

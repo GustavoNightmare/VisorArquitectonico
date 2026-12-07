@@ -16,7 +16,6 @@ export default function App() {
           </svg>
           Visor arquitectónico
         </Link>
-        <span className="caps">Prototipo · 02</span>
       </header>
       <main>
         <Suspense fallback={<p className="aviso">Cargando el visor…</p>}>

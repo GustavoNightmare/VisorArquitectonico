@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ErrorApi, obtenerProyecto, type Proyecto } from '../api';
+import { ErrorApi, formatoMB, obtenerProyecto, type Proyecto } from '../api';
+import { IconoFlechaIzquierda } from '../visor/iconos';
 import Visor from '../visor/Visor';
 import PanelTexturas from './PanelTexturas';
 
@@ -46,19 +47,22 @@ export default function VisorProyecto() {
       <div className="aviso" role="status">
         <h1>{proyecto.nombre}</h1>
         <p>{proyecto.estado === 'procesando' ? `Todavía se está convirtiendo: ${proyecto.mensaje}` : `No se pudo convertir: ${proyecto.mensaje}`}</p>
-        <p><Link to="/">Volver al catálogo</Link></p>
+        <p><Link to="/" className="volver"><IconoFlechaIzquierda /> Volver al catálogo</Link></p>
         {proyecto.estado === 'error' && <PanelTexturas proyecto={proyecto} />}
       </div>
     );
   }
   return (
     <>
-      <div className="intro">
+      <div className="intro intro-proyecto">
         <div>
-          <p className="caps"><Link to="/">Catálogo</Link> / Recorrido</p>
+          <Link to="/" className="volver"><IconoFlechaIzquierda /> Catálogo</Link>
           <h1>{proyecto.nombre}</h1>
         </div>
-        <p>Desplázate por el proyecto y gira alrededor de la zona que estés viendo.</p>
+        <div className="intro-lado">
+          <p>{proyecto.descripcion || 'Desplázate por el proyecto y gira alrededor de la zona que estés viendo.'}</p>
+          <p className="datos">{proyecto.capas.length} {proyecto.capas.length === 1 ? 'capa' : 'capas'} · {formatoMB(proyecto.bytes)}</p>
+        </div>
       </div>
       <PanelTexturas proyecto={proyecto} />
       <Visor key={proyecto.slug} proyecto={proyecto} />

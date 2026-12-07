@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { COMPRIMIDOS, esArchivoComprimido, formatoMB, subirProyecto, type ProyectoResumen } from '../api';
+import { IconoCerrar } from '../visor/iconos';
+import CampoArchivo from './CampoArchivo';
 
 interface Props {
   alSubir: (proyecto: ProyectoResumen) => void;
@@ -54,31 +56,36 @@ export default function SubirProyecto({ alSubir, alCerrar }: Props) {
   const total = (archivo?.size ?? 0) + (texturas?.size ?? 0);
 
   return (
-    <form className="subida" onSubmit={enviar} aria-labelledby="titulo-subida" noValidate>
-      <h2 id="titulo-subida">Subir proyecto</h2>
+    <form className="subida panel" onSubmit={enviar} aria-labelledby="titulo-subida" noValidate>
+      <header className="panel-cabecera">
+        <h2 id="titulo-subida">Subir proyecto</h2>
+        <button type="button" className="boton-icono" aria-label="Cerrar" title="Cerrar" disabled={subiendo} onClick={alCerrar}>
+          <IconoCerrar />
+        </button>
+      </header>
 
-      <div className="campos">
-        <div className="campo">
-          <label htmlFor="subida-nombre">Nombre</label>
-          <input id="subida-nombre" ref={nombreRef} name="nombre" required maxLength={120} disabled={subiendo} placeholder="Ej. Casa Los Álamos" />
+      <div className="subida-columnas">
+        <div className="subida-datos">
+          <div className="campo">
+            <label htmlFor="subida-nombre">Nombre</label>
+            <input id="subida-nombre" ref={nombreRef} name="nombre" required maxLength={120} disabled={subiendo} placeholder="Ej. Casa Los Álamos" />
+          </div>
+          <div className="campo">
+            <label htmlFor="subida-descripcion">Descripción <small>(opcional)</small></label>
+            <textarea id="subida-descripcion" name="descripcion" maxLength={600} rows={3} disabled={subiendo} placeholder="Para qué es, cliente, etapa…" />
+          </div>
         </div>
-        <div className="campo">
-          <label htmlFor="subida-descripcion">Descripción <small>(opcional)</small></label>
-          <input id="subida-descripcion" name="descripcion" maxLength={600} disabled={subiendo} />
-        </div>
-        <div className="campo">
-          <label htmlFor="subida-archivo">Archivo de Blender</label>
-          <input id="subida-archivo" type="file" name="archivo" accept={`.blend,${COMPRIMIDOS}`} required disabled={subiendo} aria-describedby="ayuda-archivo"
-            onChange={e => setArchivo(e.currentTarget.files?.[0] ?? null)} />
-          <small id="ayuda-archivo">Un <b>.blend</b>, o un <b>.zip</b> / <b>.rar</b> / <b>.7z</b> con el .blend y sus texturas.</small>
-        </div>
-        <div className="campo">
-          <label htmlFor="subida-texturas">Texturas y recursos <small>(opcional)</small></label>
-          <input id="subida-texturas" type="file" name="texturas" accept={COMPRIMIDOS} disabled={subiendo} aria-describedby="ayuda-texturas"
-            onChange={e => setTexturas(e.currentTarget.files?.[0] ?? null)} />
-          <small id="ayuda-texturas">
-            {esComprimido ? 'Solo si faltan cosas en el comprimido principal.' : 'La carpeta de texturas, HDRI, etc. comprimida en .zip, .rar o .7z.'}
-          </small>
+        <div className="subida-archivos">
+          <CampoArchivo
+            id="subida-archivo" etiqueta="Archivo de Blender" accept={`.blend,${COMPRIMIDOS}`} disabled={subiendo}
+            archivos={archivo ? [archivo] : []} alCambiar={a => setArchivo(a[0] ?? null)}
+            ayuda={<>Un <b>.blend</b>, o un <b>.zip</b>, <b>.rar</b> o <b>.7z</b> con el .blend y sus texturas.</>}
+          />
+          <CampoArchivo
+            id="subida-texturas" etiqueta="Texturas y recursos" opcional accept={COMPRIMIDOS} disabled={subiendo}
+            archivos={texturas ? [texturas] : []} alCambiar={a => setTexturas(a[0] ?? null)}
+            ayuda={esComprimido ? 'Solo si faltan cosas en el comprimido principal.' : 'La carpeta de texturas, HDRI, etc. comprimida en .zip, .rar o .7z.'}
+          />
         </div>
       </div>
 
@@ -86,20 +93,15 @@ export default function SubirProyecto({ alSubir, alCerrar }: Props) {
         <summary>¿Cómo preparo los archivos?</summary>
         <ul>
           <li>
-            <b>Opción más fácil:</b> en Blender ve a <i>Archivo › Datos externos › Empaquetar recursos</i> y guarda.
+            <b>Opción más fácil:</b> en Blender ve a <span className="ruta-menu">Archivo › Datos externos › Empaquetar recursos</span> y guarda.
             Las texturas quedan dentro del .blend y basta con subir ese único archivo.
           </li>
           <li>
             <b>Si las texturas están en otra carpeta</b> (como <code>diseno_parque</code>): sube el .blend y, en
-            «Texturas y recursos», esa carpeta comprimida (.zip, .rar o .7z). O comprime todo junto en un solo archivo.
+            «Texturas y recursos», esa carpeta comprimida. O comprime todo junto en un solo archivo.
           </li>
-          <li>
-            No importa que las rutas del .blend sean de otro computador: las texturas se buscan por nombre de archivo.
-          </li>
-          <li>
-            Cada colección principal del .blend se vuelve una capa que se puede mostrar u ocultar, y cada cámara
-            se vuelve una vista.
-          </li>
+          <li>No importa que las rutas del .blend sean de otro computador: las texturas se buscan por nombre de archivo.</li>
+          <li>Cada colección principal del .blend se vuelve una capa que se puede mostrar u ocultar, y cada cámara se vuelve una vista.</li>
         </ul>
       </details>
 
@@ -118,9 +120,7 @@ export default function SubirProyecto({ alSubir, alCerrar }: Props) {
 
       <div className="acciones">
         <button type="submit" className="principal" disabled={subiendo}>{subiendo ? 'Subiendo…' : 'Subir y convertir'}</button>
-        <button type="button" onClick={() => (subiendo ? control.current?.abort() : alCerrar())}>
-          {subiendo ? 'Cancelar subida' : 'Cerrar'}
-        </button>
+        {subiendo && <button type="button" onClick={() => control.current?.abort()}>Cancelar subida</button>}
       </div>
     </form>
   );

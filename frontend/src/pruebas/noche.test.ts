@@ -1,5 +1,5 @@
 import type { Luz } from '../api';
-import { brillosPorCanal } from '../visor/luces';
+import { brillosPorCanal, etiquetaPin, PINES_DEFECTO } from '../visor/luces';
 import { etiquetaHora, nivelNoche } from '../visor/sol';
 
 const luz = (id: string, canal: number | null, intensidad: number): Luz => ({
@@ -29,6 +29,14 @@ describe('etiquetaHora en 24 h', () => {
     [23.75, '11:45 p. m.'],
     [24, '12:00 a. m.'],
   ])('%s → %s', (hora, texto) => expect(etiquetaHora(hora)).toBe(texto));
+});
+
+describe('etiquetaPin', () => {
+  it('muestra el GPIO de cada canal', () => {
+    expect(etiquetaPin(0, PINES_DEFECTO)).toBe('GPIO 25');
+    expect(etiquetaPin(3, PINES_DEFECTO)).toBe('GPIO 14');
+    expect(etiquetaPin(9, [25, 26])).toBe('Salida 10 (sin pin)');
+  });
 });
 
 describe('brillosPorCanal (ESP32)', () => {

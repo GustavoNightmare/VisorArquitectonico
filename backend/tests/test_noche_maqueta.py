@@ -140,6 +140,16 @@ def test_esp32_recibe_estado_y_queda_conectada(cliente):
     assert e["dispositivo"]["firmware"] == "1.0" and e["dispositivo"]["canales"] == 4
 
 
+def test_esp32_informa_sus_pines(cliente):
+    c, _, _ = cliente
+    c.get("/api/maqueta/dispositivo?canales=3&pines=25,26,27", headers={"X-Maqueta-Token": TOKEN})
+    assert c.get("/api/maqueta").json()["dispositivo"]["pines"] == [25, 26, 27]
+    c.get("/api/maqueta/dispositivo?canales=3&pines=25,abc", headers={"X-Maqueta-Token": TOKEN})
+    assert c.get("/api/maqueta").json()["dispositivo"]["pines"] is None  # basura: se ignora
+    c.get("/api/maqueta/dispositivo?canales=1&pines=99", headers={"X-Maqueta-Token": TOKEN})
+    assert c.get("/api/maqueta").json()["dispositivo"]["pines"] is None  # fuera de rango
+
+
 def test_esp32_se_desconecta_si_deja_de_consultar(cliente, monkeypatch):
     c, _, _ = cliente
     c.get("/api/maqueta/dispositivo", headers={"X-Maqueta-Token": TOKEN})

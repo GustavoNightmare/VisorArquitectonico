@@ -218,6 +218,15 @@ export class GestorLuces {
   }
 }
 
+/** GPIO de cada canal según el firmware (config.h). La ESP32 1.1+ informa los suyos y reemplazan a estos. */
+export const PINES_DEFECTO = [25, 26, 27, 14, 16, 17, 18, 19];
+
+/** «GPIO 25» para el canal 0, etc. */
+export function etiquetaPin(canal: number, pines: number[]): string {
+  const pin = pines[canal];
+  return pin === undefined ? `Salida ${canal + 1} (sin pin)` : `GPIO ${pin}`;
+}
+
 /** Brillo (0–100) que debe tener cada canal de la ESP32 según las luces y el nivel de noche. */
 export function brillosPorCanal(luces: Luz[], noche: number): { canal: number; brillo: number }[] {
   const canales = new Map<number, number>();

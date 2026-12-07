@@ -1,21 +1,22 @@
 import { useState } from 'react';
 import { guardarLuces, type Luz } from '../api';
 import { IconoCerrar, IconoCheck, IconoLuna, IconoMas } from './iconos';
+import { etiquetaPin } from './luces';
 import type { MotorParque, Snapshot } from './motor';
-
-const CANALES = Array.from({ length: 16 }, (_, i) => i);
 
 interface Props {
   slug: string;
   estado: Snapshot;
   motor: () => MotorParque | null;
+  /** GPIO de cada canal de la ESP32 (índice = canal). */
+  pines: number[];
 }
 
 /**
  * Editor de luces. En pantallas anchas es un panel lateral; en el celular, una hoja inferior
  * que se puede plegar para dejar libre el modelo.
  */
-export default function EditorLuces({ slug, estado, motor }: Props) {
+export default function EditorLuces({ slug, estado, motor, pines }: Props) {
   const [guardando, setGuardando] = useState(false);
   const [plegado, setPlegado] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: 'ok' | 'error'; texto: string } | null>(null);
@@ -85,7 +86,7 @@ export default function EditorLuces({ slug, estado, motor }: Props) {
                   >
                     <span className="muestra" style={{ background: l.color }} aria-hidden="true" />
                     <span className="nombre">{l.nombre}</span>
-                    {l.canal !== null && <span className="canal" title="Canal de la maqueta">C{l.canal}</span>}
+                    {l.canal !== null && <span className="canal" title="Pin de salida de la ESP32">{etiquetaPin(l.canal, pines)}</span>}
                     {l.origen === 'blender' && <span className="canal" title="Importada desde Blender">B</span>}
                   </button>
                   <button type="button" className="quitar" aria-label={`Quitar ${l.nombre}`} title="Quitar" onClick={() => motor()?.eliminarLuz(l.id)}><IconoCerrar /></button>
@@ -106,13 +107,14 @@ export default function EditorLuces({ slug, estado, motor }: Props) {
                 <label>Color
                   <input type="color" value={sel.color} onChange={e => cambiar({ color: e.currentTarget.value })} />
                 </label>
-                <label>Canal maqueta
+                <label>Pin en la maqueta
                   <select
                     value={sel.canal ?? ''}
                     onChange={e => cambiar({ canal: e.currentTarget.value === '' ? null : Number(e.currentTarget.value) })}
                   >
-                    <option value="">Ninguno</option>
-                    {CANALES.map(c => <option key={c} value={c}>Canal {c}</option>)}
+                    <option value="">Sin conectar</option>
+                    {pines.map((pin, canal) => <option key={canal} value={canal}>GPIO {pin}</option>)}
+                    {sel.canal !== null && sel.canal >= pines.length && <option value={sel.canal}>{etiquetaPin(sel.canal, pines)}</option>}
                   </select>
                 </label>
               </div>

@@ -140,7 +140,7 @@ export async function subirTexturas(slug: string, archivos: File[]): Promise<Res
 export interface EstadoMaqueta {
   conectada: boolean;
   segundos_desde_contacto: number | null;
-  dispositivo: { ip: string | null; firmware: string; canales: number; rssi: number | null } | null;
+  dispositivo: { ip: string | null; firmware: string; canales: number; rssi: number | null; pines?: number[] | null } | null;
   noche: boolean;
   canales: number[];
   proyecto: string | null;

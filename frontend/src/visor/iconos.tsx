@@ -76,6 +76,57 @@ export const IconoCamara = () => (
   </Icono>
 );
 
+export const IconoSubir = () => (
+  <Icono>
+    <path d="M10 13V3.8M6.3 7.3 10 3.6l3.7 3.7" />
+    <path d="M3.5 12.5v2.7a1.3 1.3 0 0 0 1.3 1.3h10.4a1.3 1.3 0 0 0 1.3-1.3v-2.7" />
+  </Icono>
+);
+
+export const IconoAyuda = () => (
+  <Icono>
+    <circle cx="10" cy="10" r="7.2" />
+    <path d="M7.9 7.8a2.2 2.2 0 1 1 3.1 2c-.6.3-1 .8-1 1.5v.3" />
+    <circle cx="10" cy="14.1" r=".3" fill="currentColor" />
+  </Icono>
+);
+
+export const IconoArchivo = () => (
+  <Icono>
+    <path d="M11.5 2.8H5.6a1.3 1.3 0 0 0-1.3 1.3v11.8a1.3 1.3 0 0 0 1.3 1.3h8.8a1.3 1.3 0 0 0 1.3-1.3V7Z" />
+    <path d="M11.3 2.9V7h4.2" />
+  </Icono>
+);
+
+export const IconoAlerta = () => (
+  <Icono>
+    <path d="M8.6 3.6 2.7 14a1.6 1.6 0 0 0 1.4 2.4h11.8a1.6 1.6 0 0 0 1.4-2.4L11.4 3.6a1.6 1.6 0 0 0-2.8 0Z" />
+    <path d="M10 7.8v3.4" />
+    <circle cx="10" cy="13.9" r=".3" fill="currentColor" />
+  </Icono>
+);
+
+export const IconoRecargar = () => (
+  <Icono>
+    <path d="M15.8 8.4A6 6 0 0 0 4.6 7M4.2 11.6a6 6 0 0 0 11.2 1.4" />
+    <path d="M4.3 3.6V7h3.4M15.7 16.4V13h-3.4" />
+  </Icono>
+);
+
+export const IconoBasura = () => (
+  <Icono>
+    <path d="M3.8 5.6h12.4M8 5.4V3.8h4v1.6M5.4 5.6l.7 10.3a1.2 1.2 0 0 0 1.2 1.1h5.4a1.2 1.2 0 0 0 1.2-1.1l.7-10.3" />
+  </Icono>
+);
+
+export const IconoFlechaIzquierda = () => (
+  <Icono><path d="M15.5 10h-11M8.6 5.6 4.3 10l4.3 4.4" /></Icono>
+);
+
+export const IconoFlechaDerecha = () => (
+  <Icono><path d="M4.5 10h11M11.4 5.6l4.3 4.4-4.3 4.4" /></Icono>
+);
+
 export const IconoMaqueta = () => (
   <Icono>
     <path d="M3 15.5h14M5 15.5V9.5l5-3.5 5 3.5v6" />
