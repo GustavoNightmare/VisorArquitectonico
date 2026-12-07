@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { eliminarProyecto, formatoMB, listarProyectos, reconvertirProyecto, type ProyectoResumen } from '../api';
 import SubirProyecto from './SubirProyecto';
+import GuiaBlender from './GuiaBlender';
 
 type Estado =
   | { tipo: 'cargando' }
@@ -14,6 +15,7 @@ export default function Catalogo() {
   const [estado, setEstado] = useState<Estado>({ tipo: 'cargando' });
   const [intento, setIntento] = useState(0);
   const [subiendo, setSubiendo] = useState(false);
+  const [viendoGuia, setViendoGuia] = useState(false);
   const [aviso, setAviso] = useState<string | null>(null);
 
   const cargar = useCallback((signal?: AbortSignal, silencioso = false) => {
@@ -70,13 +72,29 @@ export default function Catalogo() {
         </div>
         <div className="intro-lado">
           <p>Elige un proyecto para recorrerlo en 3D desde el navegador, sin instalar nada.</p>
-          {!subiendo && (
-            <button type="button" className="principal" onClick={() => { setSubiendo(true); setAviso(null); }}>
-              + Subir proyecto
+          <div className="acciones">
+            <button type="button" aria-expanded={viendoGuia} onClick={() => { setViendoGuia(v => !v); setSubiendo(false); }}>
+              {viendoGuia ? 'Cerrar guía' : '¿Cómo usar y exportar?'}
             </button>
-          )}
+            {!subiendo && (
+              <button type="button" className="principal" onClick={() => { setSubiendo(true); setViendoGuia(false); setAviso(null); }}>
+                + Subir proyecto
+              </button>
+            )}
+          </div>
         </div>
       </div>
+
+      {viendoGuia && (
+        <GuiaBlender
+          alCerrar={() => setViendoGuia(false)}
+          alIrASubir={() => {
+            setViendoGuia(false);
+            setSubiendo(true);
+            setAviso(null);
+          }}
+        />
+      )}
 
       {subiendo && (
         <SubirProyecto
@@ -119,6 +137,11 @@ export default function Catalogo() {
               )}
               {p.estado === 'error' && <p className="estado error">No se pudo convertir: {p.mensaje}</p>}
               {p.estado === 'listo' && p.mensaje && <p className="estado nota">{p.mensaje}</p>}
+              {p.estado !== 'procesando' && Boolean(p.texturas_faltantes) && (
+                <p className="estado falta">
+                  Faltan {p.texturas_faltantes} textura(s) · <Link to={`/proyectos/${p.slug}`}>Subirlas</Link>
+                </p>
+              )}
               <p className="caps datos">
                 {p.estado === 'listo' ? `${p.capas} ${p.capas === 1 ? 'capa' : 'capas'} · ${formatoMB(p.bytes)}` : p.estado === 'procesando' ? 'En proceso' : 'Con error'}
               </p>

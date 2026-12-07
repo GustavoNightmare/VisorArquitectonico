@@ -3,8 +3,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
-import type { Proyecto } from '../api';
-import { direccionSol, elevacionGrados, luzSegunAltura } from './sol';
+import type { Luz, Proyecto } from '../api';
+import { GestorLuces, nuevaId } from './luces';
+import { direccionSol, elevacionGrados, luzSegunAltura, nivelNoche } from './sol';
 
 export type Fase = 'cargando' | 'listo' | 'completo' | 'error';
 
@@ -29,6 +30,15 @@ export interface Snapshot {
   sombras: boolean;
   hora: number;
   triangulos: number | null;
+  /** 0 = día, 1 = noche */
+  noche: number;
+  luces: Luz[];
+  /** Modo edición de luces: clic en el modelo para poner un farol. */
+  edicion: boolean;
+  seleccionada: string | null;
+  /** 'mover': el próximo clic en el modelo mueve la luz seleccionada. */
+  colocando: 'mover' | null;
+  lucesCambiadas: boolean;
 }
 
 export interface OpcionesMotor {
@@ -56,6 +66,12 @@ const CIELO_BAJO = new THREE.Color('#e6bf9c');
 const DENSOS = /vegetacion_baja|weblote_personas|rio_rocas/;
 const SIN_SOMBRA = /terreno|rio_agua|enredadera|calzada|anden|demarcaci/;
 const DIRECCION_DEFECTO = new THREE.Vector3(1, 0.9, 1.25).normalize();
+const CIELO_NOCHE = new THREE.Color('#0d1624');
+const RELLENO_DIA = new THREE.Color('#eaf1ff');
+const SUELO_DIA = new THREE.Color('#b3a588');
+const LUNA = new THREE.Color('#7d8fc4');
+const SUELO_NOCHE = new THREE.Color('#1c1f26');
+const ALTURA_LUZ = 0.4; // metros sobre el punto donde se hace clic
 
 export function snapshotInicial(p: Proyecto): Snapshot {
   return {
@@ -71,6 +87,12 @@ export function snapshotInicial(p: Proyecto): Snapshot {
     sombras: true,
     hora: p.hora_inicial,
     triangulos: null,
+    noche: nivelNoche(p.hora_inicial),
+    luces: p.luces ?? [],
+    edicion: false,
+    seleccionada: null,
+    colocando: null,
+    lucesCambiadas: false,
   };
 }
 
@@ -99,6 +121,10 @@ export class MotorParque {
   private readonly relieves = new Map<number, THREE.Texture>();
   private destruido = false;
   private readonly limpiezas: (() => void)[] = [];
+  private readonly luces = new GestorLuces();
+  private pivot?: THREE.Group;
+  private readonly raycaster = new THREE.Raycaster();
+  private toque: { x: number; y: number; t: number } | null = null;
   private estado: Snapshot;
   private readonly debug: NonNullable<Window['__park']>;
   private readonly captura = new URLSearchParams(location.search).has('captura');
@@ -191,7 +217,12 @@ export class MotorParque {
     c.touches.ONE = THREE.TOUCH.PAN;
     c.touches.TWO = THREE.TOUCH.DOLLY_PAN;
     c.addEventListener('start', () => { this.dirty = true; });
-    c.addEventListener('change', () => { this.registrarCamara(); this.pedirRender(); this.programarAjusteSombra(); });
+    c.addEventListener('change', () => {
+      this.registrarCamara();
+      this.actualizarFocoLuces();
+      this.pedirRender();
+      this.programarAjusteSombra();
+    });
 
     this.sun.castShadow = true;
     this.sun.shadow.autoUpdate = false;
@@ -226,6 +257,17 @@ export class MotorParque {
       if (this.listo && e.pointerType === 'mouse') this.canvas.focus({ preventScroll: true });
     });
     this.escuchar(this.canvas, 'keydown', (e: KeyboardEvent) => this.teclado(e));
+    // Un clic (sin arrastrar) en modo edición pone, selecciona o mueve una luz.
+    this.escuchar(this.canvas, 'pointerdown', (e: PointerEvent) => {
+      this.toque = e.isPrimary ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
+    });
+    this.escuchar(this.canvas, 'pointerup', (e: PointerEvent) => {
+      const t = this.toque;
+      this.toque = null;
+      if (!t || !this.estado.edicion || !this.listo) return;
+      if (Math.hypot(e.clientX - t.x, e.clientY - t.y) > 6 || performance.now() - t.t > 600) return;
+      this.clicEdicion(e.clientX, e.clientY);
+    });
 
     const base = proyecto.capas.find(capa => capa.base) ?? proyecto.capas[0];
     if (!base) {
@@ -255,6 +297,9 @@ export class MotorParque {
       pivot.add(gltf.scene);
       this.scene.add(pivot);
       this.prepararAcabados(gltf.scene);
+      this.pivot = pivot;
+      pivot.add(this.luces.grupo);
+      this.luces.fijar(this.estado.luces);
       pivot.updateMatrixWorld(true);
 
       // Vistas que dependen del modelo: posiciones fijas y cámaras exportadas desde Blender.
@@ -347,6 +392,7 @@ export class MotorParque {
     });
     this.scene.environment?.dispose();
     this.relieves.forEach(t => t.dispose());
+    this.luces.destruir();
     this.renderer?.dispose();
     this.renderer?.forceContextLoss();
     this.canvas.remove();
@@ -547,13 +593,19 @@ export class MotorParque {
     this.sunDir.fromArray(direccionSol(hora));
     const altura = this.sunDir.y;
     const luz = luzSegunAltura(altura, Boolean(this.scene.environment));
+    const noche = nivelNoche(hora);
     this.ajustarSombra();
     this.sun.color.copy(SOL_MEDIODIA).lerp(SOL_BAJO, luz.calidez);
-    this.sun.intensity = luz.sol;
-    this.fill.intensity = luz.relleno;
-    this.scene.environmentIntensity = luz.entorno;
-    (this.scene.background as THREE.Color).copy(CIELO_MEDIODIA).lerp(CIELO_BAJO, luz.calidez);
-    this.debug.sun = { hour: hora, elevation: elevacionGrados(altura) };
+    this.sun.intensity = luz.sol * (1 - noche);
+    this.sun.visible = noche < 0.98; // de noche no se calcula la sombra del sol
+    this.fill.intensity = THREE.MathUtils.lerp(luz.relleno, 0.1, noche);
+    this.fill.color.copy(RELLENO_DIA).lerp(LUNA, noche);
+    this.fill.groundColor.copy(SUELO_DIA).lerp(SUELO_NOCHE, noche);
+    this.scene.environmentIntensity = luz.entorno * (1 - 0.9 * noche);
+    (this.scene.background as THREE.Color).copy(CIELO_MEDIODIA).lerp(CIELO_BAJO, luz.calidez).lerp(CIELO_NOCHE, noche);
+    this.luces.setNoche(noche);
+    if (noche !== this.estado.noche) this.emitir({ noche });
+    this.debug.sun = { hour: hora, elevation: elevacionGrados(altura), night: noche };
     clearTimeout(this.sunTimer);
     const refrescar = () => {
       this.sun.shadow.needsUpdate = true;
@@ -602,6 +654,110 @@ export class MotorParque {
     this.sun.shadow.needsUpdate = true;
     this.actualizarCapa(clave, { visible: obj.visible });
     this.pedirRender();
+  }
+
+  // ───────────────────────── luces artificiales ─────────────────────────
+
+  private emitirLuces(cambios: Partial<Snapshot> = {}, cambiadas = true) {
+    this.emitir({ luces: this.luces.lista, lucesCambiadas: cambiadas || this.estado.lucesCambiadas, ...cambios });
+    this.pedirRender();
+  }
+
+  private actualizarFocoLuces() {
+    if (!this.pivot || !this.controls) return;
+    this.luces.setFoco(this.pivot.worldToLocal(this.t.local.copy(this.controls.target)));
+  }
+
+  setEdicion(activa: boolean) {
+    this.luces.setEdicion(activa);
+    if (!activa) this.luces.seleccionar(null);
+    this.canvas.style.cursor = activa ? 'crosshair' : '';
+    this.emitir({ edicion: activa, colocando: null, seleccionada: activa ? this.estado.seleccionada : null });
+    this.pedirRender();
+  }
+
+  seleccionarLuz(id: string | null) {
+    this.luces.seleccionar(id);
+    this.emitir({ seleccionada: id, colocando: null });
+    this.pedirRender();
+  }
+
+  actualizarLuz(id: string, cambios: Partial<Luz>) {
+    this.luces.actualizar(id, cambios);
+    this.emitirLuces();
+  }
+
+  eliminarLuz(id: string) {
+    this.luces.eliminar(id);
+    this.emitirLuces({ seleccionada: this.estado.seleccionada === id ? null : this.estado.seleccionada, colocando: null });
+  }
+
+  /** El próximo clic sobre el modelo mueve la luz seleccionada. */
+  moverLuz() {
+    if (this.estado.seleccionada) this.emitir({ colocando: this.estado.colocando ? null : 'mover' });
+  }
+
+  /** Después de guardar en el servidor. */
+  lucesGuardadas(luces: Luz[]) {
+    this.luces.fijar(luces);
+    this.luces.seleccionar(this.estado.seleccionada);
+    this.emitirLuces({}, false);
+    this.emitir({ lucesCambiadas: false });
+  }
+
+  /** Lleva la cámara a la luz seleccionada. */
+  irALuz(id: string) {
+    const luz = this.luces.lista.find(l => l.id === id);
+    const c = this.controls;
+    if (!luz || !c || !this.pivot) return;
+    const destino = this.pivot.localToWorld(new THREE.Vector3().fromArray(luz.posicion));
+    const desplazamiento = destino.sub(c.target);
+    c.target.add(desplazamiento);
+    this.camera.position.add(desplazamiento);
+    this.dirty = true;
+    c.update();
+  }
+
+  private clicEdicion(x: number, y: number) {
+    if (!this.pivot) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((x - rect.left) / rect.width) * 2 - 1, -((y - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    if (this.estado.colocando !== 'mover') {
+      const agarre = this.raycaster.intersectObjects(this.luces.objetosSeleccionables(), false)[0];
+      if (agarre) {
+        this.seleccionarLuz(agarre.object.userData.luzId as string);
+        return;
+      }
+    }
+    const objetivos = this.pivot.children.filter(o => o !== this.luces.grupo && o.visible);
+    const golpe = this.raycaster.intersectObjects(objetivos, true).find(i => {
+      for (let o: THREE.Object3D | null = i.object; o; o = o.parent) if (!o.visible) return false;
+      return (i.object as THREE.Mesh).isMesh;
+    });
+    if (!golpe) return;
+    const p = this.pivot.worldToLocal(golpe.point.clone());
+    p.y += ALTURA_LUZ;
+    const posicion = p.toArray().map(v => Math.round(v * 1000) / 1000) as [number, number, number];
+    const sel = this.estado.seleccionada;
+    if (this.estado.colocando === 'mover' && sel) {
+      this.luces.actualizar(sel, { posicion });
+      this.emitirLuces({ colocando: null });
+      return;
+    }
+    const luz: Luz = {
+      id: nuevaId(),
+      nombre: `Farol ${this.luces.lista.length + 1}`,
+      posicion,
+      color: '#ffcf8a',
+      intensidad: 60,
+      alcance: 10,
+      canal: null,
+      origen: 'usuario',
+    };
+    this.luces.agregar(luz);
+    this.luces.seleccionar(luz.id);
+    this.emitirLuces({ seleccionada: luz.id });
   }
 
   // ───────────────────────── materiales ─────────────────────────

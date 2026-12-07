@@ -2,8 +2,10 @@ export type Vector3Tupla = [number, number, number];
 
 /** "15.5" → "3:30 p. m." */
 export function etiquetaHora(hora: number): string {
-  const h = Math.floor(hora);
-  const m = Math.round((hora - h) * 60);
+  let h = Math.floor(hora);
+  let m = Math.round((hora - h) * 60);
+  if (m === 60) { h += 1; m = 0; }
+  h = ((h % 24) + 24) % 24;
   return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'a. m.' : 'p. m.'}`;
 }
 
@@ -35,6 +37,15 @@ export function luzSegunAltura(altura: number, conCielo: boolean) {
     /** 0 = luz blanca de mediodía, 1 = luz anaranjada de amanecer/atardecer. */
     calidez: 1 - suave(0.06, 0.55, altura),
   };
+}
+
+/**
+ * 0 = de día, 1 = de noche. La transición dura el crepúsculo (≈ 5:15–6:35 y 17:25–18:45).
+ * Se basa en la altura que tendría el sol si siguiera su arco por debajo del horizonte.
+ */
+export function nivelNoche(hora: number): number {
+  const altura = Math.sin((Math.PI * (hora - 6)) / 12);
+  return 1 - suave(-0.2, 0.15, altura);
 }
 
 export const elevacionGrados = (altura: number) => Math.round((Math.asin(altura) * 180) / Math.PI);

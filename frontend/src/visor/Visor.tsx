@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Proyecto } from '../api';
+import EditorLuces from './EditorLuces';
 import Gizmo from './Gizmo';
 import { MotorParque, snapshotInicial, type Snapshot } from './motor';
 import { etiquetaHora } from './sol';
+import { useMaqueta } from './useMaqueta';
 
 const numero = new Intl.NumberFormat('es', { maximumFractionDigits: 0 });
 
@@ -12,6 +14,8 @@ export default function Visor({ proyecto }: { proyecto: Proyecto }) {
   const motorRef = useRef<MotorParque | null>(null);
   const [estado, setEstado] = useState<Snapshot>(() => snapshotInicial(proyecto));
   const motor = useCallback(() => motorRef.current, []);
+  const [sincronizar, setSincronizar] = useState(true);
+  const maqueta = useMaqueta(proyecto.slug, estado.luces, estado.noche, sincronizar);
 
   useEffect(() => {
     const m = new MotorParque({
@@ -44,6 +48,7 @@ export default function Visor({ proyecto }: { proyecto: Proyecto }) {
         <p className="plate caps" data-state={estado.fase === 'error' ? 'error' : estado.fase === 'cargando' ? 'loading' : estado.fase === 'listo' && estado.capas.some(c => c.estado === 'cargando') ? 'loading' : 'ready'} role="status">
           {estado.rotulo}
         </p>
+        {estado.edicion && listo && <EditorLuces slug={proyecto.slug} estado={estado} motor={motor} />}
         {(estado.fase === 'cargando' || estado.fase === 'error') && (
           <div className="overlay">
             <div className="notice">
@@ -96,13 +101,38 @@ export default function Visor({ proyecto }: { proyecto: Proyecto }) {
           </div>
         )}
         <div className="group sun" role="group" aria-label="Hora del día">
-          <label className="group-label caps" htmlFor="hour">Hora del día</label>
+          <label className="group-label caps" htmlFor="hour">{estado.noche >= 0.5 ? 'Noche' : 'Hora del día'}</label>
           <input
-            type="range" id="hour" min={6} max={18} step={0.25}
+            type="range" id="hour" min={0} max={24} step={0.25}
             value={estado.hora} disabled={!listo}
             onChange={e => motorRef.current?.setHora(Number(e.currentTarget.value))}
+            onPointerUp={e => motorRef.current?.setHora(Number(e.currentTarget.value), true)}
           />
           <output htmlFor="hour">{etiquetaHora(estado.hora)}</output>
+          <button
+            type="button" aria-pressed={estado.noche >= 0.5} disabled={!listo}
+            onClick={() => motorRef.current?.setHora(estado.noche >= 0.5 ? 12 : 20, true)}
+          >
+            {estado.noche >= 0.5 ? 'Ver de día' : 'Ver de noche'}
+          </button>
+        </div>
+        <div className="group" role="group" aria-label="Luces y maqueta">
+          <button type="button" aria-pressed={estado.edicion} disabled={!listo} onClick={() => motorRef.current?.setEdicion(!estado.edicion)}>
+            {estado.edicion ? 'Terminar edición' : `Editar luces${estado.luces.length ? ` (${estado.luces.length})` : ''}`}
+          </button>
+          <span
+            className="maqueta" data-conectada={maqueta?.conectada ? 'si' : 'no'} role="status"
+            title={maqueta?.dispositivo
+              ? `ESP32 ${maqueta.dispositivo.firmware} · ${maqueta.dispositivo.canales} canales${maqueta.dispositivo.rssi !== null ? ` · señal ${maqueta.dispositivo.rssi} dBm` : ''}${maqueta.segundos_desde_contacto !== null ? ` · último contacto hace ${Math.round(maqueta.segundos_desde_contacto)} s` : ''}`
+              : 'La maqueta física (ESP32) no se ha conectado'}
+          >
+            {maqueta?.conectada ? 'Maqueta conectada' : 'Maqueta desconectada'}
+          </span>
+          {maqueta?.conectada && (
+            <button type="button" aria-pressed={sincronizar} onClick={() => setSincronizar(s => !s)} title="Encender los faroles reales según la hora del visor">
+              {sincronizar ? 'Sincronizando' : 'Sincronizar'}
+            </button>
+          )}
         </div>
       </div>
 

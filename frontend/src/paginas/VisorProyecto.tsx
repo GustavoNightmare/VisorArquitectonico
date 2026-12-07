@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ErrorApi, obtenerProyecto, type Proyecto } from '../api';
 import Visor from '../visor/Visor';
+import PanelTexturas from './PanelTexturas';
 
 type Estado =
   | { tipo: 'cargando' }
@@ -46,6 +47,7 @@ export default function VisorProyecto() {
         <h1>{proyecto.nombre}</h1>
         <p>{proyecto.estado === 'procesando' ? `Todavía se está convirtiendo: ${proyecto.mensaje}` : `No se pudo convertir: ${proyecto.mensaje}`}</p>
         <p><Link to="/">Volver al catálogo</Link></p>
+        {proyecto.estado === 'error' && <PanelTexturas proyecto={proyecto} />}
       </div>
     );
   }
@@ -58,6 +60,7 @@ export default function VisorProyecto() {
         </div>
         <p>Desplázate por el proyecto y gira alrededor de la zona que estés viendo.</p>
       </div>
+      <PanelTexturas proyecto={proyecto} />
       <Visor key={proyecto.slug} proyecto={proyecto} />
     </>
   );
