@@ -650,6 +650,15 @@ export class MotorParque {
     this.pedirRender();
   }
 
+  /** Muestra u oculta todas las capas ya cargadas. */
+  mostrarCapas(visible: boolean) {
+    for (const obj of this.objetosCapa.values()) obj.visible = visible;
+    this.sun.shadow.needsUpdate = true;
+    const capas = this.estado.capas.map(c => (this.objetosCapa.has(c.clave) ? { ...c, visible } : c));
+    this.emitir({ capas });
+    this.pedirRender();
+  }
+
   alternarCapa(clave: string) {
     const obj = this.objetosCapa.get(clave);
     if (!obj) return;

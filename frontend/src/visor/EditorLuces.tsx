@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { guardarLuces, type Luz } from '../api';
+import { IconoCerrar, IconoCheck, IconoLuna, IconoMas } from './iconos';
 import type { MotorParque, Snapshot } from './motor';
 
 const CANALES = Array.from({ length: 16 }, (_, i) => i);
@@ -50,12 +51,12 @@ export default function EditorLuces({ slug, estado, motor }: Props) {
         <button type="button" className="icono" aria-expanded={!plegado} onClick={() => setPlegado(p => !p)}>
           {plegado ? 'Mostrar' : 'Ocultar'}
         </button>
-        <button type="button" className="icono" aria-label="Cerrar editor de luces" onClick={() => motor()?.setEdicion(false)}>×</button>
+        <button type="button" className="icono" aria-label="Cerrar editor de luces" title="Cerrar" onClick={() => motor()?.setEdicion(false)}><IconoCerrar /></button>
       </header>
 
       <div className="barra-luces">
         <button type="button" className="agregar" aria-pressed={agregando} onClick={() => motor()?.modoAgregar()}>
-          {agregando ? '✓ Agregando (tocar para parar)' : '+ Agregar luz'}
+          {agregando ? <><IconoCheck /> Agregando (tocar para parar)</> : <><IconoMas /> Agregar luz</>}
         </button>
         <button
           type="button" className="principal" disabled={!estado.lucesCambiadas || guardando}
@@ -70,7 +71,7 @@ export default function EditorLuces({ slug, estado, motor }: Props) {
       {!plegado && (
         <div className="cuerpo-luces">
           {estado.noche < 0.5 && (
-            <button type="button" className="discreto" onClick={() => motor()?.setHora(20, true)}>Ver de noche (8:00 p. m.)</button>
+            <button type="button" className="discreto con-icono" onClick={() => motor()?.setHora(20, true)}><IconoLuna /> Ver de noche (8:00 p. m.)</button>
           )}
 
           {estado.luces.length > 0 ? (
@@ -87,7 +88,7 @@ export default function EditorLuces({ slug, estado, motor }: Props) {
                     {l.canal !== null && <span className="canal" title="Canal de la maqueta">C{l.canal}</span>}
                     {l.origen === 'blender' && <span className="canal" title="Importada desde Blender">B</span>}
                   </button>
-                  <button type="button" className="quitar" aria-label={`Quitar ${l.nombre}`} title="Quitar" onClick={() => motor()?.eliminarLuz(l.id)}>×</button>
+                  <button type="button" className="quitar" aria-label={`Quitar ${l.nombre}`} title="Quitar" onClick={() => motor()?.eliminarLuz(l.id)}><IconoCerrar /></button>
                 </li>
               ))}
             </ul>

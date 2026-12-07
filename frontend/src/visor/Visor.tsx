@@ -2,11 +2,39 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Proyecto } from '../api';
 import EditorLuces from './EditorLuces';
 import Gizmo from './Gizmo';
-import { MotorParque, snapshotInicial, type Snapshot } from './motor';
+import {
+  IconoBombillo, IconoCamara, IconoCapas, IconoCentrar, IconoCheck, IconoLuna, IconoMaqueta, IconoMas,
+  IconoMenos, IconoSol,
+} from './iconos';
+import { MotorParque, snapshotInicial, type EstadoCapa, type Snapshot } from './motor';
 import { etiquetaHora } from './sol';
 import { useMaqueta } from './useMaqueta';
 
 const numero = new Intl.NumberFormat('es', { maximumFractionDigits: 0 });
+/** «Jardin_hojas_piedra_2» → «Jardin hojas piedra 2» */
+const nombreLegible = (texto: string) => texto.replace(/[_.]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+function ChipCapa({ capa, alPulsar }: { capa: EstadoCapa; alPulsar: () => void }) {
+  const cargada = capa.estado === 'ok';
+  const texto = nombreLegible(capa.etiqueta);
+  const ayuda = capa.estado === 'pendiente' ? 'En espera' : capa.estado === 'cargando' ? 'Cargando…' : capa.estado === 'error' ? 'No se pudo cargar' : undefined;
+  return (
+    <li>
+      <button
+        type="button" className="chip-capa" data-estado={capa.estado}
+        aria-pressed={cargada ? capa.visible : undefined} disabled={!cargada}
+        title={ayuda ? `${texto} · ${ayuda}` : capa.visible ? `Ocultar ${texto}` : `Mostrar ${texto}`}
+        onClick={alPulsar}
+      >
+        <span className="marca" aria-hidden="true">
+          {capa.estado === 'cargando' || capa.estado === 'pendiente' ? <span className="girando" /> : capa.visible && cargada ? <IconoCheck /> : null}
+        </span>
+        <span className="texto">{texto}</span>
+        {ayuda && <span className="sr">{ayuda}</span>}
+      </button>
+    </li>
+  );
+}
 
 export default function Visor({ proyecto }: { proyecto: Proyecto }) {
   const escenario = useRef<HTMLDivElement>(null);
@@ -33,13 +61,16 @@ export default function Visor({ proyecto }: { proyecto: Proyecto }) {
   }, [proyecto]);
 
   const listo = estado.fase === 'listo' || estado.fase === 'completo';
+  const m = () => motorRef.current;
   const etiquetaVista = (clave: string) => proyecto.vistas.find(v => v.clave === clave)?.etiqueta ?? clave;
-  const capasVisibles = estado.capas.filter(c => c.estado === 'ok');
-  // Con muchas cámaras de Blender, van en una lista desplegable para no llenar la barra.
   const esCamara = (clave: string) => proyecto.vistas.find(v => v.clave === clave)?.tipo === 'camara_gltf';
   const camaras = estado.vistas.filter(esCamara);
-  const camarasEnLista = camaras.length > 3 ? camaras : [];
-  const botonesVista = estado.vistas.filter(k => !camarasEnLista.includes(k));
+  const vistasFijas = estado.vistas.filter(k => !esCamara(k));
+  const esNoche = estado.noche >= 0.5;
+  const cargadas = estado.capas.filter(c => c.estado === 'ok');
+  const visibles = cargadas.filter(c => c.visible).length;
+  const conectada = Boolean(maqueta?.conectada);
+  const disp = maqueta?.dispositivo;
 
   return (
     <section className="viewer" aria-label={`Visor de ${proyecto.nombre}`}>
@@ -65,75 +96,112 @@ export default function Visor({ proyecto }: { proyecto: Proyecto }) {
         )}
       </div>
 
-      <div className="tools">
-        <div className="group" role="group" aria-label="Vistas de cámara">
-          <span className="group-label caps" aria-hidden="true">Vistas</span>
-          {botonesVista.map(clave => (
-            <button key={clave} type="button" data-mode={clave} aria-pressed={estado.vista === clave} disabled={!listo} onClick={() => motorRef.current?.setVista(clave)}>
-              {etiquetaVista(clave)}
-            </button>
-          ))}
-          {camarasEnLista.length > 0 && (
-            <select
-              aria-label="Cámaras de Blender" disabled={!listo}
-              value={camarasEnLista.includes(estado.vista) ? estado.vista : ''}
-              onChange={e => e.currentTarget.value && motorRef.current?.setVista(e.currentTarget.value)}
-            >
-              <option value="">Cámaras de Blender ({camarasEnLista.length})…</option>
-              {camarasEnLista.map(clave => <option key={clave} value={clave}>{etiquetaVista(clave)}</option>)}
-            </select>
-          )}
-        </div>
-        <div className="group" role="group" aria-label="Zoom y encuadre">
-          <button type="button" id="shadows" aria-pressed={estado.sombras} disabled={!listo} onClick={() => motorRef.current?.alternarSombras()}>Sombras</button>
-          <button type="button" className="zoom" aria-label="Alejar" disabled={!listo} onClick={() => motorRef.current?.zoom(1.25)}>−</button>
-          <button type="button" className="zoom" aria-label="Acercar" disabled={!listo} onClick={() => motorRef.current?.zoom(0.8)}>+</button>
-          <button type="button" disabled={!listo} onClick={() => motorRef.current?.setVista(estado.vistas[0])}>Restablecer</button>
-        </div>
-        {capasVisibles.length > 0 && (
-          <div className="group" role="group" aria-label="Capas del proyecto">
-            <span className="group-label caps" aria-hidden="true">Capas</span>
-            {capasVisibles.map(c => (
-              <button key={c.clave} type="button" data-layer={c.clave} aria-pressed={c.visible} onClick={() => motorRef.current?.alternarCapa(c.clave)}>
-                {c.etiqueta}
-              </button>
-            ))}
+      <div className="controles">
+        {/* ── Cámara ── */}
+        <fieldset className="caja caja-camara" disabled={!listo}>
+          <legend><IconoCamara /> Cámara</legend>
+          <div className="fila-caja">
+            <div className="segmentado" role="group" aria-label="Vista">
+              {vistasFijas.map(clave => (
+                <button key={clave} type="button" aria-pressed={estado.vista === clave} onClick={() => m()?.setVista(clave)}>
+                  {etiquetaVista(clave)}
+                </button>
+              ))}
+            </div>
+            <div className="grupo-iconos" role="group" aria-label="Zoom">
+              <button type="button" className="boton-icono" aria-label="Alejar" title="Alejar" onClick={() => m()?.zoom(1.25)}><IconoMenos /></button>
+              <button type="button" className="boton-icono" aria-label="Acercar" title="Acercar" onClick={() => m()?.zoom(0.8)}><IconoMas /></button>
+              <button type="button" className="boton-icono" aria-label="Volver al encuadre inicial" title="Volver al encuadre inicial" onClick={() => m()?.setVista(estado.vistas[0])}><IconoCentrar /></button>
+            </div>
           </div>
-        )}
-        <div className="group sun" role="group" aria-label="Hora del día">
-          <label className="group-label caps" htmlFor="hour">{estado.noche >= 0.5 ? 'Noche' : 'Hora del día'}</label>
-          <input
-            type="range" id="hour" min={0} max={24} step={0.25}
-            value={estado.hora} disabled={!listo}
-            onChange={e => motorRef.current?.setHora(Number(e.currentTarget.value))}
-            onPointerUp={e => motorRef.current?.setHora(Number(e.currentTarget.value), true)}
-          />
-          <output htmlFor="hour">{etiquetaHora(estado.hora)}</output>
-          <button
-            type="button" aria-pressed={estado.noche >= 0.5} disabled={!listo}
-            onClick={() => motorRef.current?.setHora(estado.noche >= 0.5 ? 12 : 20, true)}
-          >
-            {estado.noche >= 0.5 ? 'Ver de día' : 'Ver de noche'}
-          </button>
-        </div>
-        <div className="group" role="group" aria-label="Luces y maqueta">
-          <button type="button" aria-pressed={estado.edicion} disabled={!listo} onClick={() => motorRef.current?.setEdicion(!estado.edicion)}>
-            {estado.edicion ? 'Terminar edición' : `Editar luces${estado.luces.length ? ` (${estado.luces.length})` : ''}`}
-          </button>
-          <span
-            className="maqueta" data-conectada={maqueta?.conectada ? 'si' : 'no'} role="status"
-            title={maqueta?.dispositivo
-              ? `ESP32 ${maqueta.dispositivo.firmware} · ${maqueta.dispositivo.canales} canales${maqueta.dispositivo.rssi !== null ? ` · señal ${maqueta.dispositivo.rssi} dBm` : ''}${maqueta.segundos_desde_contacto !== null ? ` · último contacto hace ${Math.round(maqueta.segundos_desde_contacto)} s` : ''}`
-              : 'La maqueta física (ESP32) no se ha conectado'}
-          >
-            {maqueta?.conectada ? 'Maqueta conectada' : 'Maqueta desconectada'}
-          </span>
-          {maqueta?.conectada && (
-            <button type="button" aria-pressed={sincronizar} onClick={() => setSincronizar(s => !s)} title="Encender los faroles reales según la hora del visor">
-              {sincronizar ? 'Sincronizando' : 'Sincronizar'}
-            </button>
+          {camaras.length > 0 && (
+            <label className="campo-caja">
+              <span>Cámaras de Blender</span>
+              <select
+                value={camaras.includes(estado.vista) ? estado.vista : ''}
+                onChange={e => e.currentTarget.value && m()?.setVista(e.currentTarget.value)}
+              >
+                <option value="">Elegir una de {camaras.length}…</option>
+                {camaras.map(clave => <option key={clave} value={clave}>{nombreLegible(etiquetaVista(clave))}</option>)}
+              </select>
+            </label>
           )}
-        </div>
+        </fieldset>
+
+        {/* ── Ambiente ── */}
+        <fieldset className="caja caja-ambiente" disabled={!listo}>
+          <legend>{esNoche ? <IconoLuna /> : <IconoSol />} Ambiente</legend>
+          <div className="hora">
+            <label htmlFor="hour" className="sr">Hora del día</label>
+            <input
+              type="range" id="hour" min={0} max={24} step={0.25} value={estado.hora}
+              onChange={e => m()?.setHora(Number(e.currentTarget.value))}
+              onPointerUp={e => m()?.setHora(Number(e.currentTarget.value), true)}
+            />
+            <output htmlFor="hour">{etiquetaHora(estado.hora)}</output>
+          </div>
+          <div className="fila-caja">
+            <div className="segmentado" role="group" aria-label="Momento del día">
+              <button type="button" aria-pressed={!esNoche} onClick={() => m()?.setHora(12, true)}><IconoSol /> Día</button>
+              <button type="button" aria-pressed={esNoche} onClick={() => m()?.setHora(20, true)}><IconoLuna /> Noche</button>
+            </div>
+            <label className="interruptor">
+              <input type="checkbox" role="switch" checked={estado.sombras} onChange={() => m()?.alternarSombras()} />
+              <span className="pista" aria-hidden="true" />
+              Sombras
+            </label>
+          </div>
+        </fieldset>
+
+        {/* ── Luces y maqueta ── */}
+        <fieldset className="caja caja-luces" disabled={!listo}>
+          <legend><IconoBombillo /> Luces y maqueta</legend>
+          <button
+            type="button" className="boton-ancho" aria-pressed={estado.edicion}
+            onClick={() => m()?.setEdicion(!estado.edicion)}
+          >
+            <IconoBombillo />
+            <span>Editar luces</span>
+            <span className="contador" aria-label={`${estado.luces.length} luces`}>{estado.luces.length}</span>
+          </button>
+          <div className="estado-maqueta" data-conectada={conectada ? 'si' : 'no'} role="status">
+            <IconoMaqueta />
+            <span>
+              <b>{conectada ? 'Maqueta conectada' : 'Maqueta desconectada'}</b>
+              <small>
+                {conectada && disp
+                  ? `${disp.canales} canales${disp.rssi !== null ? ` · señal ${disp.rssi} dBm` : ''}`
+                  : 'La página funciona igual sin ella'}
+              </small>
+            </span>
+          </div>
+          <label className="interruptor" data-inactivo={!conectada}>
+            <input type="checkbox" role="switch" checked={sincronizar} disabled={!conectada} onChange={() => setSincronizar(s => !s)} />
+            <span className="pista" aria-hidden="true" />
+            Encender faroles con la hora
+          </label>
+        </fieldset>
+
+        {/* ── Capas ── */}
+        {estado.capas.length > 0 && (
+          <fieldset className="caja caja-capas">
+            <legend>
+              <IconoCapas /> Capas
+              <small>
+                {cargadas.length < estado.capas.filter(c => c.estado !== 'error').length
+                  ? `Cargando ${cargadas.length + 1} de ${estado.capas.length}`
+                  : `${visibles} de ${cargadas.length} visibles`}
+              </small>
+            </legend>
+            <div className="acciones-capas">
+              <button type="button" className="enlace" disabled={!cargadas.length || visibles === cargadas.length} onClick={() => m()?.mostrarCapas(true)}>Mostrar todas</button>
+              <button type="button" className="enlace" disabled={!visibles} onClick={() => m()?.mostrarCapas(false)}>Ocultar todas</button>
+            </div>
+            <ul className="lista-capas">
+              {estado.capas.map(c => <ChipCapa key={c.clave} capa={c} alPulsar={() => m()?.alternarCapa(c.clave)} />)}
+            </ul>
+          </fieldset>
+        )}
       </div>
 
       <footer className="foot">
