@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
-import type { Luz, Proyecto } from '../api';
+import type { CapaApi, Luz, Proyecto } from '../api';
 import { urlCapa, type Calidad } from './calidad';
 import { GestorLuces, nuevaId } from './luces';
 import { direccionSol, elevacionGrados, luzSegunAltura, nivelNoche } from './sol';
@@ -75,6 +75,19 @@ const SUELO_DIA = new THREE.Color('#b3a588');
 const LUNA = new THREE.Color('#7d8fc4');
 const SUELO_NOCHE = new THREE.Color('#1c1f26');
 const ALTURA_LUZ = 0.4; // metros sobre el punto donde se hace clic
+
+/** Libera de la GPU la geometría, materiales y texturas de un modelo que ya no se usa. */
+function liberar(raiz: THREE.Object3D) {
+  raiz.traverse(obj => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.geometry?.dispose();
+    for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+      for (const value of Object.values(mat)) if (value instanceof THREE.Texture) value.dispose();
+      mat.dispose();
+    }
+  });
+}
 
 export function snapshotInicial(p: Proyecto, calidad: Calidad = 'completa'): Snapshot {
   return {
@@ -296,10 +309,14 @@ export class MotorParque {
     }
     this.emitir({ detalle: 'Descargando el modelo con texturas…', progreso: 0 });
     const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+    // Versión completa: primero se muestra la base ligera (unas 5 veces más chica) para poder
+    // mirar el proyecto en segundos, y la base completa la reemplaza apenas termina de bajar.
+    const previa = this.calidad === 'completa' && base.url_liviana ? base.url_liviana : null;
     try {
       let ultimo = -1;
       this.debug.calidad = this.calidad;
-      const gltf = await loader.loadAsync(urlCapa(base, this.calidad), ev => {
+      this.debug.previa = Boolean(previa);
+      const gltf = await loader.loadAsync(previa ?? urlCapa(base, this.calidad), ev => {
         if (this.destruido || this.estado.fase === 'error' || !ev.lengthComputable || !ev.total) return;
         const p = Math.min(100, Math.floor((100 * ev.loaded) / ev.total));
         if (p === ultimo) return;
@@ -353,7 +370,7 @@ export class MotorParque {
       this.canvas.tabIndex = 0;
       this.emitir({ fase: 'listo', rotulo: 'Modelo listo', progreso: null });
       this.dibujar();
-      void this.cargarCapas(loader, pivot);
+      void this.cargarCapas(loader, pivot, previa ? { capa: base, escena: gltf.scene } : null);
     } catch (error) {
       if (!this.destruido && this.estado.fase !== 'error') {
         this.fallar('No se pudo cargar el proyecto', 'El modelo base no se pudo descargar o está dañado.', error);
@@ -361,33 +378,75 @@ export class MotorParque {
     }
   }
 
-  /** Capas adicionales: se cargan después de mostrar la base, una por una. */
-  private async cargarCapas(loader: GLTFLoader, pivot: THREE.Group) {
+  /**
+   * Capas adicionales (y la base completa si se mostró la vista previa), después de mostrar la base.
+   * Se piden de a dos: mientras una se procesa, la siguiente ya se está descargando, y no se espera
+   * la demora inicial de cada petición una tras otra.
+   */
+  private async cargarCapas(loader: GLTFLoader, pivot: THREE.Group, previa: { capa: CapaApi; escena: THREE.Object3D } | null) {
     const capas = this.o.proyecto.capas.filter(c => !c.base);
     const layers: Record<string, string> = {};
     this.debug.layers = layers;
-    for (const [i, capa] of capas.entries()) {
+    let hechas = 0;
+    const total = capas.length + (previa ? 1 : 0);
+    const rotulo = () => (hechas < total ? `Agregando capas · ${hechas}/${total}` : undefined);
+
+    const baseCompleta = async () => {
+      if (!previa) return;
+      layers.base = 'loading';
+      this.emitir({ rotulo: 'Cargando el detalle completo…' });
+      try {
+        const gltf = await loader.loadAsync(urlCapa(previa.capa, this.calidad));
+        if (this.destruido) return;
+        pivot.add(gltf.scene);
+        this.prepararAcabados(gltf.scene);
+        pivot.remove(previa.escena);
+        liberar(previa.escena);
+        layers.base = 'ok';
+        this.pedirRender();
+      } catch (error) {
+        // Se queda la base ligera: el proyecto sigue viéndose.
+        layers.base = 'error';
+        console.warn('No se pudo cargar la base completa; se mantiene la ligera', error);
+      }
+      hechas++;
+    };
+
+    const cargar = async (capa: CapaApi) => {
       if (this.destruido || this.estado.fase === 'error') return;
       layers[capa.clave] = 'loading';
-      this.actualizarCapa(capa.clave, { estado: 'cargando' }, `Agregando ${capa.etiqueta.toLowerCase()} · ${i + 1}/${capas.length}`);
+      this.actualizarCapa(capa.clave, { estado: 'cargando' }, rotulo());
       try {
         const gltf = await loader.loadAsync(urlCapa(capa, this.calidad));
         if (this.destruido) return;
         gltf.scene.name = `capa-${capa.clave}`;
+        gltf.scene.visible = this.estado.capas.find(c => c.clave === capa.clave)?.visible ?? true;
         pivot.add(gltf.scene);
         this.prepararAcabados(gltf.scene);
         this.objetosCapa.set(capa.clave, gltf.scene);
         layers[capa.clave] = 'ok';
-        this.actualizarCapa(capa.clave, { estado: 'ok' });
+        hechas++;
+        this.actualizarCapa(capa.clave, { estado: 'ok' }, rotulo());
         this.pedirRender();
       } catch (error) {
         layers[capa.clave] = 'error';
+        hechas++;
         this.actualizarCapa(capa.clave, { estado: 'error' });
         console.warn(`No se pudo cargar la capa ${capa.clave}`, error);
       }
-    }
-    const fallidas = Object.values(layers).filter(v => v === 'error').length;
-    this.debug.complete = fallidas === 0;
+    };
+
+    const trabajos: (() => Promise<void>)[] = [baseCompleta, ...capas.map(c => () => cargar(c))];
+    const SIMULTANEAS = 2;
+    await Promise.all(Array.from({ length: SIMULTANEAS }, async () => {
+      for (let t = trabajos.shift(); t; t = trabajos.shift()) {
+        if (this.destruido || this.estado.fase === 'error') return;
+        await t();
+      }
+    }));
+    if (this.destruido) return;
+    const fallidas = capas.filter(c => layers[c.clave] === 'error').length;
+    this.debug.complete = fallidas === 0 && layers.base !== 'error';
     this.emitir({ fase: 'completo', rotulo: fallidas ? `Proyecto cargado · ${fallidas} capa(s) sin cargar` : 'Proyecto completo' });
   }
 

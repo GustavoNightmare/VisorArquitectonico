@@ -13,7 +13,7 @@ from pathlib import Path
 from sqlalchemy import Engine
 from sqlmodel import Session, select
 
-from . import comprimidos
+from . import comprimidos, comprimir
 from .config import Ajustes
 from .models import Capa, Proyecto, Vista
 
@@ -247,6 +247,7 @@ class ColaConversion:
         if not log.parent.is_dir():
             log = salida / "liviana.log"
         self.aligerador([salida / a for a in archivos], log)
+        comprimir.comprimir_carpeta(salida)
 
     def procesar(self, slug: str) -> None:
         if slug.startswith(TRABAJO_LIVIANA):
@@ -286,6 +287,8 @@ class ColaConversion:
                 self._actualizar(slug, mensaje="Preparando las versiones ligera y media para celulares…")
                 self.aligerador([salida / c["archivo"] for c in capas], subida / "conversion.log")
             self._registrar(slug, salida, blend.name, time.time() - inicio)
+            # Copias .gz para enviar más liviano (el proyecto ya se ve mientras tanto, sin comprimir).
+            comprimir.comprimir_carpeta(salida)
         except Exception as error:  # noqa: BLE001
             self._actualizar(slug, estado="error", mensaje=str(error)[:500] or error.__class__.__name__)
         finally:

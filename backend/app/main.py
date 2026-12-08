@@ -1,4 +1,5 @@
 import json
+import mimetypes
 import re
 import shutil
 import unicodedata
@@ -8,12 +9,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlmodel import Session, select
 
-from . import comprimidos
+from . import comprimidos, comprimir
 from .config import Ajustes
 from .conversion import NIVELES, TEXTURAS_EXTRA, TRABAJO_LIVIANA, ColaConversion, ErrorConversion, Ejecutor, extraer_zip, nombre_liviana
 from .db import crear_motor
@@ -192,6 +193,8 @@ def create_app(
     @asynccontextmanager
     async def ciclo(_app: FastAPI):
         cola.iniciar()
+        if not conversion_sincronica:  # en las pruebas no hace falta
+            comprimir.en_segundo_plano(ajustes.proyectos, ajustes.frontend / "assets")
         yield
 
     app = FastAPI(title="Visor arquitectónico", version="0.2.0", lifespan=ciclo)
@@ -517,7 +520,7 @@ def create_app(
         }
 
     @app.get("/api/proyectos/{slug}/archivos/{nombre}")
-    def archivo(slug: str, nombre: str, s: Session = Depends(sesion)):
+    def archivo(slug: str, nombre: str, request: Request, s: Session = Depends(sesion)):
         p = buscar(s, slug)
         # Solo se entregan archivos registrados en la base de datos para ese proyecto.
         permitidos = {c.archivo for c in p.capas} | {nombre_liviana(c.archivo, n) for c in p.capas for n in NIVELES}
@@ -525,11 +528,22 @@ def create_app(
         ruta = ajustes.proyectos / p.slug / nombre
         if nombre not in permitidos or not NOMBRE_SEGURO.match(nombre) or not ruta.is_file():
             raise HTTPException(404, "Archivo no encontrado")
-        return FileResponse(
-            ruta,
-            media_type=TIPOS.get(ruta.suffix.lower(), "application/octet-stream"),
-            headers={"Cache-Control": "public, max-age=31536000, immutable"},
-        )
+        return entregar(request, ruta, TIPOS.get(ruta.suffix.lower(), "application/octet-stream"),
+                        "public, max-age=31536000, immutable")
+
+    def entregar(request: Request, ruta: Path, tipo: str | None, cache: str) -> FileResponse:
+        """Envía la copia .gz si el navegador la acepta (sin pérdida, 25-30 % menos en los modelos).
+
+        X-File-Size lleva el tamaño real para que la barra de progreso del visor siga exacta.
+        Las peticiones por rangos (reanudar descargas) reciben el archivo original.
+        """
+        tipo = tipo or mimetypes.guess_type(ruta.name)[0] or "application/octet-stream"
+        cabeceras = {"Cache-Control": cache, "Vary": "Accept-Encoding"}
+        gz = comprimir.vigente(ruta)
+        if gz and "range" not in request.headers and comprimir.acepta_gzip(request.headers.get("accept-encoding")):
+            cabeceras |= {"Content-Encoding": "gzip", "X-File-Size": str(ruta.stat().st_size)}
+            return FileResponse(gz, media_type=tipo, headers=cabeceras)
+        return FileResponse(ruta, media_type=tipo, headers=cabeceras)
 
     @app.api_route("/api/{resto:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
     def api_desconocida(resto: str):
@@ -537,15 +551,18 @@ def create_app(
 
     # Frontend compilado (React). Cualquier ruta que no sea un archivo devuelve index.html.
     @app.get("/{ruta:path}", include_in_schema=False)
-    def frontend(ruta: str):
+    def frontend(ruta: str, request: Request):
         dist = ajustes.frontend.resolve()
         indice = dist / "index.html"
         if not indice.is_file():
             raise HTTPException(404, "Frontend sin compilar: ejecuta npm run build en frontend/")
         candidato = (dist / ruta).resolve()
-        if ruta and candidato.is_file() and candidato.is_relative_to(dist):
-            cache = "public, max-age=31536000, immutable" if ruta.startswith("assets/") else "no-cache"
-            return FileResponse(candidato, headers={"Cache-Control": cache})
+        if ruta and candidato.is_file() and candidato.is_relative_to(dist) and candidato.suffix != ".gz":
+            if ruta.startswith("assets/"):
+                # Los archivos con hash no cambian nunca: se comprimen la primera vez que se piden.
+                comprimir.comprimir(candidato)
+                return entregar(request, candidato, None, "public, max-age=31536000, immutable")
+            return FileResponse(candidato, headers={"Cache-Control": "no-cache"})
         return FileResponse(indice, headers={"Cache-Control": "no-cache"})
 
     return app
